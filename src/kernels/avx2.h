@@ -188,7 +188,11 @@ inline void round_modulated_row(const Packed & w, const float * xr, const RmsMod
 
 // sin^2 x for |x| below about 1e3: u = x / pi, r = u - round(u) in [-1/2, 1/2], then sin(pi r) by a minimax odd
 // polynomial of degree 9, squared (10 instructions, no integer or blend ops; ~130 dB for |x| <= 10).
+#if defined(_MSC_VER) && !defined(__clang__)
+__forceinline __m256 sin2_ps(__m256 x) {
+#else
 inline __m256 sin2_ps(__m256 x) {
+#endif
     const __m256 u = _mm256_mul_ps(x, _mm256_set1_ps(0.31830988618379067f));
     const __m256 r = _mm256_sub_ps(u, _mm256_round_ps(u, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
     const __m256 r2 = _mm256_mul_ps(r, r);
@@ -201,7 +205,11 @@ inline __m256 sin2_ps(__m256 x) {
 }
 
 /** The snake of 8 values v of channels from i. */
+#if defined(_MSC_VER) && !defined(__clang__)
+__forceinline __m256 snake_of(__m256 v, const Snake & s, int64_t i, int64_t n) {
+#else
 inline __m256 snake_of(__m256 v, const Snake & s, int64_t i, int64_t n) {
+#endif
     return _mm256_fmadd_ps(sin2_ps(_mm256_mul_ps(v, load(s.alpha + i, n))), load(s.inv_alpha + i, n), v);
 }
 

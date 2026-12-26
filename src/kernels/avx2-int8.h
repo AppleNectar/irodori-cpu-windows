@@ -8,12 +8,21 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "avx2-products.h"
 
 namespace irodori::avx2 {
 namespace {
+
+template <int... Is, class F> inline void unroll_impl(std::integer_sequence<int, Is...>, F && f) {
+    (f(std::integral_constant<int, Is>{}), ...);
+}
+
+template <int N, class F> inline void unroll_n(F && f) {
+    unroll_impl(std::make_integer_sequence<int, N>{}, std::forward<F>(f));
+}
 
 /**
  * Each term's integer sums, times the weights' and the input row's scales, added to the float32 sums term after term
@@ -47,24 +56,24 @@ void tap_int8(const Product & p, int j, int64_t r_begin, int64_t r_end, int64_t 
             xs[rr] = valid ? p.x_scales + r + term.offset : zero_scale;
         }
         __m256i acc[R][C];
-        AVX2_UNROLL for (int rr = 0; rr < R; rr++) {
-            AVX2_UNROLL for (int c = 0; c < C; c++) acc[rr][c] = init[c];
-        }
+        unroll_n<R>([&](auto rr) {
+            unroll_n<C>([&](auto c) { acc[rr][c] = init[c]; });
+        });
         for (int64_t k = 0; k < padded; k += 4) {
             const int8_t * wk = wp + k * kCols;
             __m256i wv[C];
-            AVX2_UNROLL for (int c = 0; c < C; c++) wv[c] = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wk + c * 32));
-            AVX2_UNROLL for (int rr = 0; rr < R; rr++) {
+            unroll_n<C>([&](auto c) { wv[c] = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wk + c * 32)); });
+            unroll_n<R>([&](auto rr) {
                 int32_t four;
                 std::memcpy(&four, xr[rr] + k, 4);
                 Dot::template step<C>(acc[rr], _mm256_set1_epi32(four), wv);
-            }
+            });
         }
-        AVX2_UNROLL for (int rr = 0; rr < R; rr++) {
-            if (rr >= nr) break;
+        unroll_n<R>([&](auto rr) {
+            if (rr >= nr) return;
             const __m256 scale = _mm256_set1_ps(*xs[rr]);
             float * yr = p.y + (r0 + rr - p.y_from) * p.y_stride + t * kCols;
-            AVX2_UNROLL for (int c = 0; c < C; c++) {
+            unroll_n<C>([&](auto c) {
                 const int64_t n = cols - c * 8;
                 __m256 base;
                 if constexpr (FirstTap) {
@@ -73,8 +82,8 @@ void tap_int8(const Product & p, int j, int64_t r_begin, int64_t r_end, int64_t 
                     base = load(yr + c * 8, n);
                 }
                 store(yr + c * 8, n, _mm256_fmadd_ps(_mm256_cvtepi32_ps(acc[rr][c]), _mm256_mul_ps(cv[c], scale), base));
-            }
-        }
+            });
+        });
     }
 }
 

@@ -12,6 +12,8 @@
 #include <immintrin.h>
 #if defined(_MSC_VER)
 #include <intrin.h>
+#endif
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PEAK_TARGET(x)
 #else
 #define PEAK_TARGET(x) __attribute__((target(x)))
@@ -54,7 +56,9 @@ template <typename F> double on_threads(int n, F && f) {
 }
 
 volatile float g_sink;
+#if defined(_MSC_VER) && !defined(__clang__)
 volatile int g_opaque = 0;
+#endif
 
 PEAK_TARGET("avx512f") void fma_chains() {
     __m512 a[kChains], b = _mm512_set1_ps(0.999f), c = _mm512_set1_ps(1e-7f);
@@ -139,7 +143,7 @@ PEAK_TARGET("avx2") void maddubs_chains() {
     }
     for (int64_t i = 0; i < kIters; i++) {
         for (int r = 0; r < kRows; r++) {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
             x = _mm256_xor_si256(x, _mm256_set1_epi32(g_opaque));
 #else
             asm volatile("" : "+x"(x));
@@ -247,7 +251,7 @@ int main(int argc, char ** argv) {
             float s = 0;
             for (int pass = 0; pass < 4; pass++) {
                 // Else the compiler reads once for the four passes, which give the same sum.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
                 _ReadWriteBarrier();
 #else
                 asm volatile("" ::: "memory");

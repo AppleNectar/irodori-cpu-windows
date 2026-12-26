@@ -48,18 +48,18 @@ ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで
 
 ### Windows ネイティブ (`irodori-cpu-windows`)
 
-Windows 10/11 (x64) で、MSVC（Visual Studio 2022 / Build Tools + Windows 10/11 SDK）を使ってネイティブバイナリ `irodori-cpu-windows.exe` をビルド・実行できます。`-StaticRuntime`（CMake では `-DIRODORI_STATIC_RUNTIME=ON`）を付けると、追加の VC++ ランタイム DLL なしで単体動作します。
+Windows 10/11 (x64) で、LLVM `clang-cl`（推奨）または MSVC（Visual Studio 2022 / Build Tools + Windows 10/11 SDK）を使ってネイティブバイナリ `irodori-cpu-windows.exe` をビルド・実行できます。`-StaticRuntime`（CMake では `-DIRODORI_STATIC_RUNTIME=ON`）を付けると、追加の VC++ ランタイム DLL なしで単体動作します。
 
 ```powershell
-# PowerShell（CMake 不要）
+# PowerShell（CMake 不要、clang-cl があれば自動で優先使用）
 .\build.ps1 -StaticRuntime
 
 # テストも含めてビルドする場合
 .\build.ps1 -Tests -StaticRuntime
 
-# CMake を使う場合
-cmake -B build -DIRODORI_STATIC_RUNTIME=ON
-cmake --build build --config Release --parallel
+# CMake + clang-cl を使う場合（VS 開発者コマンドプロンプト / vcvars64 環境で実行）
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DIRODORI_STATIC_RUNTIME=ON
+cmake --build build --parallel
 ```
 
 - **クイックスタート（PowerShell）:** `.\build\irodori-cpu-windows.exe say irodori-tts-v5-mf --text "明日の東京は晴れです。" -o out.wav`（日本語の引数やパスも UTF-8 としてそのまま扱えます）

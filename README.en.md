@@ -48,18 +48,18 @@ On ARM it runs on kernels written for each CPU's instructions, fastest on an App
 
 ### Windows native (`irodori-cpu-windows`)
 
-On Windows 10/11 (x64), build the native binary `irodori-cpu-windows.exe` with MSVC (Visual Studio 2022 / Build Tools + Windows 10/11 SDK). Passing `-StaticRuntime` (or `-DIRODORI_STATIC_RUNTIME=ON` in CMake) links the CRT statically so the executable runs standalone with no extra VC++ runtime DLLs.
+On Windows 10/11 (x64), build the native binary `irodori-cpu-windows.exe` with LLVM `clang-cl` (recommended for optimal AVX2/AVX-512 codegen) or MSVC (Visual Studio 2022 / Build Tools + Windows 10/11 SDK). Passing `-StaticRuntime` (or `-DIRODORI_STATIC_RUNTIME=ON` in CMake) links the CRT statically so the executable runs standalone with no extra VC++ runtime DLLs.
 
 ```powershell
-# PowerShell (no CMake required)
+# PowerShell (no CMake required; automatically prefers clang-cl when installed)
 .\build.ps1 -StaticRuntime
 
 # Include test binaries and peak benchmark
 .\build.ps1 -Tests -StaticRuntime
 
-# Or with CMake
-cmake -B build -DIRODORI_STATIC_RUNTIME=ON
-cmake --build build --config Release --parallel
+# Or with CMake + clang-cl (from a vcvars64 / VS Developer environment)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DIRODORI_STATIC_RUNTIME=ON
+cmake --build build --parallel
 ```
 
 - **Quick start (PowerShell):** `.\build\irodori-cpu-windows.exe say irodori-tts-v5-mf --text "明日の東京は晴れです。" -o out.wav` (UTF-8 command-line arguments and file paths are handled natively).

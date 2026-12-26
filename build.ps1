@@ -1,17 +1,20 @@
-# Native Windows build script for irodori-cpu-windows using MSVC (Visual Studio 2022 / Build Tools).
+# Native Windows build script for irodori-cpu-windows using LLVM clang-cl (preferred) or MSVC cl.exe.
 # Works without CMake installed; uses CMakeLists.txt as the single source of truth for version.
 #
 # Usage:
-#   .\build.ps1                      # Build release build\irodori-cpu-windows.exe
-#   .\build.ps1 -StaticRuntime       # Build standalone exe with static CRT (/MT)
-#   .\build.ps1 -Tests               # Also build test executables and peak.exe
-#   .\build.ps1 -Clean               # Clean build directory before building
+#   .\build.ps1                            # Build release build\irodori-cpu-windows.exe (auto-detects clang-cl)
+#   .\build.ps1 -StaticRuntime             # Build standalone exe with static CRT (/MT)
+#   .\build.ps1 -Tests                     # Also build test executables and peak.exe
+#   .\build.ps1 -Compiler cl               # Force MSVC cl.exe instead of clang-cl
+#   .\build.ps1 -Clean                     # Clean build directory before building
 
 param(
     [switch]$Tests,
     [switch]$StaticRuntime,
     [switch]$DebugBuild,
     [switch]$Clean,
+    [ValidateSet("auto", "clang-cl", "cl")]
+    [string]$Compiler = "auto",
     [string]$BuildDir = "build"
 )
 
@@ -51,8 +54,8 @@ function Find-VcVars64 {
 
 function Import-VcVars64 {
     param([string]$VcVarsPath)
-    if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return }
-    Write-Host "Loading MSVC environment from $VcVarsPath..."
+    if (Get-Command link.exe -ErrorAction SilentlyContinue) { return }
+    Write-Host "Loading MSVC SDK environment from $VcVarsPath..."
     $lines = cmd /c "`"$VcVarsPath`" >nul && set"
     if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed with exit code $LASTEXITCODE" }
     foreach ($line in $lines) {
@@ -65,7 +68,36 @@ function Import-VcVars64 {
     }
 }
 
+function Find-ClangCl {
+    $cmd = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($p in @(
+        "C:\Program Files\LLVM\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+    )) {
+        if (Test-Path $p) { return $p }
+    }
+    return $null
+}
+
 Import-VcVars64 (Find-VcVars64)
+
+$ClangClPath = Find-ClangCl
+$UseClang = $false
+if ($Compiler -eq "clang-cl") {
+    if (-not $ClangClPath) { throw "clang-cl.exe not found. Install LLVM (winget install LLVM.LLVM) or pass -Compiler cl." }
+    $UseClang = $true
+} elseif ($Compiler -eq "auto" -and $ClangClPath) {
+    $UseClang = $true
+}
+
+if ($UseClang) {
+    Write-Host "Using compiler: $ClangClPath"
+} else {
+    Write-Host "Using compiler: MSVC cl.exe (install LLVM for faster clang-cl AVX2/AVX-512 codegen)"
+}
 
 # Generate version.h and release-keys.h from CMakeLists.txt + tools/release-keys.pub
 $cmakeText = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "CMakeLists.txt")
@@ -101,17 +133,69 @@ $keysContent = (Get-Content -Raw -Encoding UTF8 (Join-Path $Root "tools\release-
 [System.IO.File]::WriteAllText((Join-Path $GenDir "release-keys.h"), $keysContent, (New-Object System.Text.UTF8Encoding($false)))
 
 $crt = if ($StaticRuntime) { if ($DebugBuild) { "/MTd" } else { "/MT" } } else { if ($DebugBuild) { "/MDd" } else { "/MD" } }
-$opt = if ($DebugBuild) { @("/Od", "/Zi") } else { @("/O2", "/DNDEBUG") }
-$commonFlags = @("/nologo", "/std:c++17", "/EHsc", "/W3", "/utf-8", "/MP", $crt) + $opt + @(
+$opt = if ($DebugBuild) { @("/Od", "/Z7") } elseif ($UseClang) { @("/O2", "/clang:-O3", "/DNDEBUG") } else { @("/O2", "/DNDEBUG") }
+$commonFlags = @("/nologo", "/std:c++17", "/EHsc", "/W3", "/utf-8", $crt) + $opt + @(
     "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/D_USE_MATH_DEFINES", "/D_CRT_SECURE_NO_WARNINGS"
 )
 
-function Invoke-Cl {
+function Quote-Arg {
+    param([string]$s)
+    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
+    return $s
+}
+
+function Invoke-Compile {
     param([string[]]$Sources, [string]$ObjDir, [string[]]$ExtraFlags)
-    $fullSources = $Sources | ForEach-Object { Join-Path $Root $_ }
-    $args = @("/c") + $commonFlags + $ExtraFlags + @("/Fo$ObjDir\") + $fullSources
-    & cl.exe @args
-    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed (exit $LASTEXITCODE) for $ObjDir" }
+    $fullSources = @($Sources | ForEach-Object { Join-Path $Root $_ })
+    if (-not $UseClang) {
+        $args = @("/c", "/MP") + $commonFlags + $ExtraFlags + @("/Fo$ObjDir\") + $fullSources
+        & cl.exe @args
+        if ($LASTEXITCODE -ne 0) { throw "cl.exe failed (exit $LASTEXITCODE) for $ObjDir" }
+        return
+    }
+    $maxJobs = [Math]::Max(2, [Environment]::ProcessorCount)
+    $running = New-Object System.Collections.ArrayList
+    $failed = $false
+    foreach ($src in $fullSources) {
+        while ($running.Count -ge $maxJobs) {
+            Start-Sleep -Milliseconds 30
+            for ($i = $running.Count - 1; $i -ge 0; $i--) {
+                $item = $running[$i]
+                if ($item.Proc.HasExited) {
+                    $out = $item.Proc.StandardOutput.ReadToEnd()
+                    $err = $item.Proc.StandardError.ReadToEnd()
+                    if ($out) { Write-Host $out.TrimEnd() }
+                    if ($err) { Write-Host $err.TrimEnd() }
+                    if ($item.Proc.ExitCode -ne 0) { $failed = $true }
+                    $item.Proc.Dispose()
+                    $running.RemoveAt($i)
+                }
+            }
+            if ($failed) { break }
+        }
+        if ($failed) { break }
+        $objName = [System.IO.Path]::GetFileNameWithoutExtension($src) + ".obj"
+        $objPath = Join-Path $ObjDir $objName
+        $argList = @("/c", "-m64") + $commonFlags + $ExtraFlags + @("/Fo$objPath", $src)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $ClangClPath
+        $psi.Arguments = ($argList | ForEach-Object { Quote-Arg $_ }) -join " "
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        [void]$running.Add([PSCustomObject]@{ Proc = $proc; Src = $src })
+    }
+    foreach ($item in $running) {
+        $item.Proc.WaitForExit()
+        $out = $item.Proc.StandardOutput.ReadToEnd()
+        $err = $item.Proc.StandardError.ReadToEnd()
+        if ($out) { Write-Host $out.TrimEnd() }
+        if ($err) { Write-Host $err.TrimEnd() }
+        if ($item.Proc.ExitCode -ne 0) { $failed = $true }
+        $item.Proc.Dispose()
+    }
+    if ($failed) { throw "clang-cl failed for $ObjDir" }
 }
 
 $CoreSources = @(
@@ -138,14 +222,13 @@ $CoreSources = @(
 
 $Avx2Sources = @(
     "src\kernels\avx2.cpp", "src\kernels\avx2-products.cpp", "src\kernels\avx2-codec.cpp",
-    "src\kernels\avx2-pack.cpp", "src\kernels\avx2-spectral.cpp", "src\kernels\avx2-upsample.cpp",
-    "src\kernels\avx-vnni.cpp"
+    "src\kernels\avx2-pack.cpp", "src\kernels\avx2-spectral.cpp", "src\kernels\avx2-upsample.cpp"
 )
 
-$Avx512Sources = @(
+$Avx512BaseSources = @(
     "src\kernels\avx512.cpp", "src\kernels\avx512-products.cpp", "src\kernels\avx512-codec.cpp",
     "src\kernels\avx512-pack.cpp", "src\kernels\avx512-spectral.cpp", "src\kernels\avx512-upsample.cpp",
-    "src\kernels\avx512-skx.cpp", "src\kernels\avx512-vnni.cpp", "src\kernels\avx512-bf16.cpp"
+    "src\kernels\avx512-skx.cpp"
 )
 
 $ReleaseSources = @(
@@ -164,31 +247,42 @@ $IncTools = "/I$(Join-Path $Root 'tools')"
 $IncGen = "/I$GenDir"
 
 Write-Host "[1/5] Compiling core sources..."
-Invoke-Cl -Sources $CoreSources -ObjDir $ObjBase -ExtraFlags @($IncSrc)
+Invoke-Compile -Sources $CoreSources -ObjDir $ObjBase -ExtraFlags @($IncSrc)
 
 Write-Host "[2/5] Compiling AVX2 / AVX-VNNI kernels..."
-Invoke-Cl -Sources $Avx2Sources -ObjDir $ObjAvx2 -ExtraFlags @($IncSrc, "/arch:AVX2")
+if ($UseClang) {
+    Invoke-Compile -Sources $Avx2Sources -ObjDir $ObjAvx2 -ExtraFlags @($IncSrc, "/arch:AVX2", "/clang:-ffp-contract=off")
+    Invoke-Compile -Sources @("src\kernels\avx-vnni.cpp") -ObjDir $ObjAvx2 -ExtraFlags @($IncSrc, "/arch:AVX2", "-mavxvnni", "/clang:-ffp-contract=off")
+} else {
+    Invoke-Compile -Sources ($Avx2Sources + @("src\kernels\avx-vnni.cpp")) -ObjDir $ObjAvx2 -ExtraFlags @($IncSrc, "/arch:AVX2")
+}
 
 Write-Host "[3/5] Compiling AVX-512 kernels..."
-Invoke-Cl -Sources $Avx512Sources -ObjDir $ObjAvx512 -ExtraFlags @($IncSrc, "/arch:AVX512")
+if ($UseClang) {
+    Invoke-Compile -Sources $Avx512BaseSources -ObjDir $ObjAvx512 -ExtraFlags @($IncSrc, "/arch:AVX512")
+    Invoke-Compile -Sources @("src\kernels\avx512-vnni.cpp") -ObjDir $ObjAvx512 -ExtraFlags @($IncSrc, "/arch:AVX512", "-mavx512vnni")
+    Invoke-Compile -Sources @("src\kernels\avx512-bf16.cpp") -ObjDir $ObjAvx512 -ExtraFlags @($IncSrc, "/arch:AVX512", "-mavx512bf16")
+} else {
+    Invoke-Compile -Sources ($Avx512BaseSources + @("src\kernels\avx512-vnni.cpp", "src\kernels\avx512-bf16.cpp")) -ObjDir $ObjAvx512 -ExtraFlags @($IncSrc, "/arch:AVX512")
+}
 
 Write-Host "[4/5] Archiving libraries and compiling CLI..."
 # Baseline objects come first in irodori.lib so shared STL COMDATs resolve without AVX2/AVX-512 instructions.
-$baseObjs = Get-ChildItem $ObjBase -Filter "*.obj" | ForEach-Object { $_.FullName }
-$avx2Objs = Get-ChildItem $ObjAvx2 -Filter "*.obj" | ForEach-Object { $_.FullName }
-$avx512Objs = Get-ChildItem $ObjAvx512 -Filter "*.obj" | ForEach-Object { $_.FullName }
+$baseObjs = @(Get-ChildItem $ObjBase -Filter "*.obj" | ForEach-Object { $_.FullName })
+$avx2Objs = @(Get-ChildItem $ObjAvx2 -Filter "*.obj" | ForEach-Object { $_.FullName })
+$avx512Objs = @(Get-ChildItem $ObjAvx512 -Filter "*.obj" | ForEach-Object { $_.FullName })
 $IrodoriLib = Join-Path $OutDir "irodori.lib"
 & lib.exe /nologo "/OUT:$IrodoriLib" @($baseObjs + $avx2Objs + $avx512Objs)
 if ($LASTEXITCODE -ne 0) { throw "lib.exe failed for irodori.lib" }
 
-Invoke-Cl -Sources $ReleaseSources -ObjDir $ObjRel -ExtraFlags @($IncSrc, $IncTools)
-$relObjs = Get-ChildItem $ObjRel -Filter "*.obj" | ForEach-Object { $_.FullName }
+Invoke-Compile -Sources $ReleaseSources -ObjDir $ObjRel -ExtraFlags @($IncSrc, $IncTools)
+$relObjs = @(Get-ChildItem $ObjRel -Filter "*.obj" | ForEach-Object { $_.FullName })
 $ReleaseLib = Join-Path $OutDir "irodori-release.lib"
 & lib.exe /nologo "/OUT:$ReleaseLib" @relObjs
 if ($LASTEXITCODE -ne 0) { throw "lib.exe failed for irodori-release.lib" }
 
-Invoke-Cl -Sources $CliSources -ObjDir $ObjCli -ExtraFlags @($IncSrc, $IncTools, $IncGen)
-$cliObjs = Get-ChildItem $ObjCli -Filter "*.obj" | ForEach-Object { $_.FullName }
+Invoke-Compile -Sources $CliSources -ObjDir $ObjCli -ExtraFlags @($IncSrc, $IncTools, $IncGen)
+$cliObjs = @(Get-ChildItem $ObjCli -Filter "*.obj" | ForEach-Object { $_.FullName })
 
 Write-Host "[5/5] Linking irodori-cpu-windows.exe..."
 $MainExe = Join-Path $OutDir "irodori-cpu-windows.exe"
@@ -213,7 +307,7 @@ if ($Tests) {
     foreach ($t in $testTargets) {
         $tDir = Join-Path $ObjTests $t.Name
         New-Item -ItemType Directory -Force -Path $tDir | Out-Null
-        Invoke-Cl -Sources $t.Sources -ObjDir $tDir -ExtraFlags $t.Extra
+        Invoke-Compile -Sources $t.Sources -ObjDir $tDir -ExtraFlags $t.Extra
         $objs = @(Get-ChildItem $tDir -Filter "*.obj" | ForEach-Object { $_.FullName })
         $exe = Join-Path $OutDir "$($t.Name).exe"
         $linkArgs = @("/nologo", "/OUT:$exe") + $objs + @($t.Libs)

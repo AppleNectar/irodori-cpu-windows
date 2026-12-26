@@ -25,26 +25,36 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DIRODORI_STATIC_RUNTIME=ON
-          cmake --build build --config Release --parallel
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          $envLines = cmd /c "`"$vcvars`" >nul && set"
+          foreach ($line in $envLines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -gt 0) { [System.Environment]::SetEnvironmentVariable($line.Substring(0, $idx), $line.Substring($idx + 1), "Process") }
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin") { $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH" }
+          clang-cl --version
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DIRODORI_STATIC_RUNTIME=ON
+          cmake --build build --parallel
       - name: Check
         shell: pwsh
         run: |
-          .\build\Release\irodori-cpu-windows.exe --version
-          .\build\Release\irodori-cpu-windows.exe --help | Out-Null
-          .\build\Release\kernels-check.exe
-          .\build\Release\signature-check.exe tests/data/signature
-          .\build\Release\update-check.exe tests/data/signature
-          .\build\Release\gguf-check.exe
-          .\build\Release\sentences-check.exe
-          .\build\Release\parallel-check.exe
+          .\build\irodori-cpu-windows.exe --version
+          .\build\irodori-cpu-windows.exe --help | Out-Null
+          .\build\kernels-check.exe
+          .\build\signature-check.exe tests/data/signature
+          .\build\update-check.exe tests/data/signature
+          .\build\gguf-check.exe
+          .\build\sentences-check.exe
+          .\build\parallel-check.exe
       - name: Pack
         shell: pwsh
         run: |
-          $version = (.\build\Release\irodori-cpu-windows.exe --version).Split(' ')[1]
+          $version = (.\build\irodori-cpu-windows.exe --version).Split(' ')[1]
           $dir = "irodori-cpu-$version-windows-x64"
           New-Item -ItemType Directory -Force -Path "dist/$dir" | Out-Null
-          Copy-Item .\build\Release\irodori-cpu-windows.exe, LICENSE, README.md, README.en.md "dist/$dir/"
+          Copy-Item .\build\irodori-cpu-windows.exe, LICENSE, README.md, README.en.md "dist/$dir/"
           tar -C dist -czf "dist/$dir.tar.gz" "$dir"
           Compress-Archive -Path "dist/$dir" -DestinationPath "dist/irodori-cpu-windows-$version-windows-x64.zip" -Force
           Remove-Item -Recurse -Force "dist/$dir"
