@@ -13,6 +13,15 @@
 #include <sched.h>
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <vector>
 #endif
 
 namespace irodori {
@@ -86,6 +95,34 @@ int default_threads(std::string & why) {
     if (sysctlbyname("hw.physicalcpu", &n, &size, nullptr, 0) == 0 && n > 0) {
         why = std::to_string(n) + " physical cores";
         return n;
+    }
+#elif defined(_WIN32)
+    DWORD bytes = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && bytes > 0) {
+        std::vector<uint8_t> buf(bytes);
+        if (GetLogicalProcessorInformationEx(RelationProcessorCore,
+                                             reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &bytes)) {
+            DWORD_PTR proc_mask = 0, sys_mask = 0;
+            const bool has_affinity = GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) != 0;
+            int n = 0;
+            for (DWORD offset = 0; offset < bytes;) {
+                const auto * info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(buf.data() + offset);
+                if (info->Relationship == RelationProcessorCore) {
+                    bool allowed = true;
+                    if (has_affinity && info->Processor.GroupCount == 1 && info->Processor.GroupMask[0].Group == 0) {
+                        allowed = (info->Processor.GroupMask[0].Mask & proc_mask) != 0;
+                    }
+                    if (allowed) n++;
+                }
+                if (info->Size == 0) break;
+                offset += info->Size;
+            }
+            if (n > 0) {
+                why = std::to_string(n) + " physical cores";
+                return n;
+            }
+        }
     }
 #endif
     const unsigned n_any = std::thread::hardware_concurrency();

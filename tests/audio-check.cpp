@@ -11,7 +11,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 #include "audio-eval.h"
@@ -295,8 +299,13 @@ int main(int argc, char ** argv) {
         std::printf("decoders: ffmpeg=%s, lame=%s, aac_at=%s\n",
                     ffmpeg.c_str(), lame.empty() ? "none" : lame.c_str(), has_aac_at ? "yes" : "no");
 
+#if defined(_WIN32)
+        const int pid = _getpid();
+#else
+        const int pid = (int) getpid();
+#endif
         const std::filesystem::path tmp =
-            std::filesystem::temp_directory_path() / ("irodori-audio-check-" + std::to_string(getpid()));
+            std::filesystem::temp_directory_path() / ("irodori-audio-check-" + std::to_string(pid));
         std::filesystem::create_directories(tmp);
         struct Cleanup {
             std::filesystem::path p;

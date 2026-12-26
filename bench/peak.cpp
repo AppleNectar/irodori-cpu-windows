@@ -10,6 +10,12 @@
 // ports; the AVX2 int8 product 8, a tile of 4 rows by 2 vectors as the AVX2 set's.
 
 #include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define PEAK_TARGET(x)
+#else
+#define PEAK_TARGET(x) __attribute__((target(x)))
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -48,8 +54,9 @@ template <typename F> double on_threads(int n, F && f) {
 }
 
 volatile float g_sink;
+volatile int g_opaque = 0;
 
-__attribute__((target("avx512f"))) void fma_chains() {
+PEAK_TARGET("avx512f") void fma_chains() {
     __m512 a[kChains], b = _mm512_set1_ps(0.999f), c = _mm512_set1_ps(1e-7f);
     for (int j = 0; j < kChains; j++) a[j] = _mm512_set1_ps((float) j);
     for (int64_t i = 0; i < kIters; i++) {
@@ -60,7 +67,7 @@ __attribute__((target("avx512f"))) void fma_chains() {
     g_sink = _mm512_reduce_add_ps(s);
 }
 
-__attribute__((target("avx512f,avx512bf16"))) void bf16_chains() {
+PEAK_TARGET("avx512f,avx512bf16") void bf16_chains() {
     __m512 a[kChains];
     const __m512bh b = (__m512bh) _mm512_set1_epi16(0x3f80), c = (__m512bh) _mm512_set1_epi16(0x3380);
     for (int j = 0; j < kChains; j++) a[j] = _mm512_set1_ps((float) j);
@@ -72,7 +79,7 @@ __attribute__((target("avx512f,avx512bf16"))) void bf16_chains() {
     g_sink = _mm512_reduce_add_ps(s);
 }
 
-__attribute__((target("avx512f,avx512vnni"))) void vnni_chains() {
+PEAK_TARGET("avx512f,avx512vnni") void vnni_chains() {
     __m512i a[kChains];
     const __m512i b = _mm512_set1_epi8(1), c = _mm512_set1_epi8(-1);
     for (int j = 0; j < kChains; j++) a[j] = _mm512_set1_epi32(j);
@@ -84,7 +91,7 @@ __attribute__((target("avx512f,avx512vnni"))) void vnni_chains() {
     g_sink = (float) _mm512_reduce_add_epi32(s);
 }
 
-__attribute__((target("avx512f"))) float read_sum(const float * p, int64_t n) {
+PEAK_TARGET("avx512f") float read_sum(const float * p, int64_t n) {
     __m512 s0 = _mm512_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
     for (int64_t i = 0; i + 64 <= n; i += 64) {
         s0 = _mm512_add_ps(s0, _mm512_loadu_ps(p + i));
@@ -95,7 +102,7 @@ __attribute__((target("avx512f"))) float read_sum(const float * p, int64_t n) {
     return _mm512_reduce_add_ps(_mm512_add_ps(_mm512_add_ps(s0, s1), _mm512_add_ps(s2, s3)));
 }
 
-__attribute__((target("avx2,fma"))) void fma_chains_avx2() {
+PEAK_TARGET("avx2,fma") void fma_chains_avx2() {
     __m256 a[kChains], b = _mm256_set1_ps(0.999f), c = _mm256_set1_ps(1e-7f);
     for (int j = 0; j < kChains; j++) a[j] = _mm256_set1_ps((float) j);
     for (int64_t i = 0; i < kIters; i++) {
@@ -108,7 +115,7 @@ __attribute__((target("avx2,fma"))) void fma_chains_avx2() {
     g_sink = v[0];
 }
 
-__attribute__((target("avx2,avxvnni"))) void vnni_chains_avx2() {
+PEAK_TARGET("avx2,avxvnni") void vnni_chains_avx2() {
     __m256i a[kChains];
     const __m256i b = _mm256_set1_epi8(1), c = _mm256_set1_epi8(-1);
     for (int j = 0; j < kChains; j++) a[j] = _mm256_set1_epi32(j);
@@ -122,7 +129,7 @@ __attribute__((target("avx2,avxvnni"))) void vnni_chains_avx2() {
 
 // The input is made opaque for each row, so that its magnitude and the weights with its sign are taken in the loop, as
 // the tile takes them.
-__attribute__((target("avx2"))) void maddubs_chains() {
+PEAK_TARGET("avx2") void maddubs_chains() {
     constexpr int kRows = 4, kVectors = 2;
     __m256i a[kRows][kVectors];
     const __m256i w[kVectors] = {_mm256_set1_epi8(3), _mm256_set1_epi8(-5)}, ones = _mm256_set1_epi16(1);
@@ -132,7 +139,11 @@ __attribute__((target("avx2"))) void maddubs_chains() {
     }
     for (int64_t i = 0; i < kIters; i++) {
         for (int r = 0; r < kRows; r++) {
+#if defined(_MSC_VER)
+            x = _mm256_xor_si256(x, _mm256_set1_epi32(g_opaque));
+#else
             asm volatile("" : "+x"(x));
+#endif
             const __m256i ax = _mm256_abs_epi8(x);
             for (int c = 0; c < kVectors; c++) {
                 a[r][c] = _mm256_add_epi32(a[r][c], _mm256_madd_epi16(_mm256_maddubs_epi16(ax, _mm256_sign_epi8(w[c], x)), ones));
@@ -146,7 +157,7 @@ __attribute__((target("avx2"))) void maddubs_chains() {
     g_sink = (float) _mm256_extract_epi32(s, 0);
 }
 
-__attribute__((target("avx2"))) float read_sum_avx2(const float * p, int64_t n) {
+PEAK_TARGET("avx2") float read_sum_avx2(const float * p, int64_t n) {
     __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
     for (int64_t i = 0; i + 32 <= n; i += 32) {
         s0 = _mm256_add_ps(s0, _mm256_loadu_ps(p + i));
@@ -159,18 +170,65 @@ __attribute__((target("avx2"))) float read_sum_avx2(const float * p, int64_t n) 
     return v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7];
 }
 
+struct PeakCpu {
+    bool avx2 = false, fma = false, avxvnni = false, avx512f = false, avx512bf16 = false, avx512vnni = false;
+};
+
+PeakCpu detect_cpu() {
+    PeakCpu cpu;
+#if defined(_MSC_VER)
+    int regs[4] = {};
+    __cpuid(regs, 0);
+    const int max_leaf = regs[0];
+    if (max_leaf >= 1) {
+        __cpuid(regs, 1);
+        const unsigned ecx = (unsigned) regs[2];
+        const bool osxsave = (ecx & (1u << 27)) != 0;
+        const bool avx = (ecx & (1u << 28)) != 0;
+        const unsigned long long xcr0 = osxsave ? _xgetbv(0) : 0;
+        const bool os_avx = avx && (xcr0 & 0x6) == 0x6;
+        const bool os_avx512 = os_avx && (xcr0 & 0xE6) == 0xE6;
+        cpu.fma = os_avx && (ecx & (1u << 12)) != 0;
+        if (max_leaf >= 7) {
+            __cpuidex(regs, 7, 0);
+            const unsigned max_sub = (unsigned) regs[0];
+            const unsigned ebx7 = (unsigned) regs[1];
+            const unsigned ecx7 = (unsigned) regs[2];
+            cpu.avx2 = os_avx && (ebx7 & (1u << 5)) != 0;
+            cpu.avx512f = os_avx512 && (ebx7 & (1u << 16)) != 0;
+            cpu.avx512vnni = os_avx512 && (ecx7 & (1u << 11)) != 0;
+            if (max_sub >= 1) {
+                __cpuidex(regs, 7, 1);
+                const unsigned eax7_1 = (unsigned) regs[0];
+                cpu.avxvnni = os_avx && (eax7_1 & (1u << 4)) != 0;
+                cpu.avx512bf16 = os_avx512 && (eax7_1 & (1u << 5)) != 0;
+            }
+        }
+    }
+#else
+    __builtin_cpu_init();
+    cpu.avx2 = __builtin_cpu_supports("avx2");
+    cpu.fma = __builtin_cpu_supports("fma");
+    cpu.avxvnni = __builtin_cpu_supports("avxvnni");
+    cpu.avx512f = __builtin_cpu_supports("avx512f");
+    cpu.avx512bf16 = __builtin_cpu_supports("avx512bf16");
+    cpu.avx512vnni = __builtin_cpu_supports("avx512vnni");
+#endif
+    return cpu;
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
     const int most = argc > 1 ? std::atoi(argv[1]) : (int) std::thread::hardware_concurrency();
-    __builtin_cpu_init();
-    const bool wide = __builtin_cpu_supports("avx512f");
-    if (!wide && !(__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))) {
+    const PeakCpu cpu = detect_cpu();
+    const bool wide = cpu.avx512f;
+    if (!wide && !(cpu.avx2 && cpu.fma)) {
         std::fprintf(stderr, "the CPU lacks AVX-512F and AVX2\n");
         return 1;
     }
-    const bool bf16 = wide && __builtin_cpu_supports("avx512bf16");
-    const bool vnni = wide ? __builtin_cpu_supports("avx512vnni") : __builtin_cpu_supports("avxvnni");
+    const bool bf16 = wide && cpu.avx512bf16;
+    const bool vnni = wide ? cpu.avx512vnni : cpu.avxvnni;
     // 1 GiB, read 4 times by each thread's share.
     const int64_t n = (int64_t) 1 << 28;
     std::vector<float> memory((size_t) n, 1.0f);
@@ -189,7 +247,11 @@ int main(int argc, char ** argv) {
             float s = 0;
             for (int pass = 0; pass < 4; pass++) {
                 // Else the compiler reads once for the four passes, which give the same sum.
+#if defined(_MSC_VER)
+                _ReadWriteBarrier();
+#else
                 asm volatile("" ::: "memory");
+#endif
                 s += wide ? read_sum(memory.data() + i * share, share) : read_sum_avx2(memory.data() + i * share, share);
             }
             g_sink = s;

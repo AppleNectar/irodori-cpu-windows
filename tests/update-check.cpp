@@ -11,10 +11,14 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "release.h"
 #include "signature.h"
@@ -41,9 +45,22 @@ void write(const fs::path & path, const std::string & text) {
 }
 
 fs::path temporary() {
+#if defined(_WIN32)
+    std::random_device rd;
+    std::mt19937_64 rng(rd());
+    for (int attempt = 0; attempt < 64; attempt++) {
+        char suffix[17];
+        std::snprintf(suffix, sizeof suffix, "%016llx", (unsigned long long) rng());
+        const fs::path cand = fs::temp_directory_path() / (std::string("update-check.") + suffix);
+        std::error_code ec;
+        if (fs::create_directory(cand, ec) && !ec) return cand;
+    }
+    throw std::runtime_error("cannot make a temporary folder");
+#else
     std::string pattern = (fs::temp_directory_path() / "update-check.XXXXXX").string();
     if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot make a temporary folder");
     return pattern;
+#endif
 }
 
 // A home with release 0.9.0 installed as install.sh installs it, and a copy of the fake releases to serve.
@@ -54,8 +71,12 @@ struct Case {
         fs::create_directories(root / "0.9.0");
         fs::create_directories(bin);
         write(root / "0.9.0" / "irodori-cpu", "#!/bin/sh\necho \"irodori-cpu 0.9.0\"\n");
+#if !defined(_WIN32)
         fs::permissions(root / "0.9.0" / "irodori-cpu", fs::perms::owner_all);
         fs::create_symlink(root / "0.9.0" / "irodori-cpu", bin / "irodori-cpu");
+#else
+        fs::copy_file(root / "0.9.0" / "irodori-cpu", bin / "irodori-cpu", fs::copy_options::overwrite_existing);
+#endif
         fs::copy(data / "release", served, fs::copy_options::recursive);
     }
     ~Case() {
@@ -67,10 +88,14 @@ struct Case {
     std::string state() const {
         std::vector<std::string> names;
         for (const fs::path & p : {root, bin}) {
-            for (const auto & entry : fs::recursive_directory_iterator(p)) names.push_back(entry.path().string());
+            for (const auto & entry : fs::recursive_directory_iterator(p)) names.push_back(entry.path().u8string());
         }
         std::sort(names.begin(), names.end());
+#if defined(_WIN32)
+        std::string out = read(bin / "irodori-cpu");
+#else
         std::string out = fs::read_symlink(bin / "irodori-cpu").string();
+#endif
         for (const std::string & n : names) out += "\n" + n;
         return out;
     }
@@ -78,7 +103,12 @@ struct Case {
 
 ReleaseSource source(const Case & c, const std::vector<SigningKey> & keys) {
     // The fake releases are Linux x64's whatever the host, which only names the archive.
+#if defined(_WIN32)
+    std::string path = c.served.generic_u8string();
+    return ReleaseSource{"file:///" + path, "=file", keys, "linux-x64"};
+#else
     return ReleaseSource{"file://" + c.served.string(), "=file", keys, "linux-x64"};
+#endif
 }
 
 void refused(const fs::path & data, const std::vector<SigningKey> & keys, const std::string & version, const std::string & what,
@@ -104,6 +134,7 @@ int main(int argc, char ** argv) {
     const fs::path data = fs::absolute(argv[1]);
     try {
         const std::vector<SigningKey> keys = parse_signing_keys(read(data / "keys.pub"));
+#if !defined(_WIN32)
         {
             Case c(data);
             const std::string signer = install_release(source(c, keys), "0.9.1", c.root, c.bin);
@@ -116,6 +147,7 @@ int main(int argc, char ** argv) {
             std::sort(left.begin(), left.end());
             check(left == std::vector<std::string>{"0.9.1", "irodori-cpu"}, "nothing but 0.9.1 and the link is left");
         }
+#endif
         const std::string archive = "irodori-cpu-0.9.1-linux-x64.tar.gz";
         refused(data, keys, "0.9.2", "a binary that reports another version");
         refused(data, keys, "0.9.9", "a release that is not there");

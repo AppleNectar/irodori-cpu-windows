@@ -15,8 +15,10 @@
 
 #if defined(__clang__)
 #define AVX2_UNROLL _Pragma("unroll")
-#else
+#elif defined(__GNUC__)
 #define AVX2_UNROLL _Pragma("GCC unroll 16")
+#else
+#define AVX2_UNROLL
 #endif
 
 namespace irodori::avx2 {

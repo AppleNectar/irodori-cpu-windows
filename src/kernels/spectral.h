@@ -19,8 +19,10 @@
 
 #if defined(__clang__)
 #define SPECTRAL_UNROLL _Pragma("unroll")
-#else
+#elif defined(__GNUC__)
 #define SPECTRAL_UNROLL _Pragma("GCC unroll 16")
+#else
+#define SPECTRAL_UNROLL
 #endif
 // Clang on ARM otherwise calls a transform's stages with every value in memory: 59 ns for four channels on an Apple M5
 // where the whole inline takes 26 (2026-12-16). GCC on x86 decides for itself, as the AVX-512 set was measured.
@@ -49,14 +51,16 @@ struct Twiddles {
     float qr[kHalf], qi[kHalf];  // e^{-2 pi i k / 16}
 };
 
+constexpr double kPi = 3.14159265358979323846;
+
 inline const Twiddles & twiddles() {
     static const Twiddles t = [] {
         Twiddles w;
         for (int k = 0; k < kHalf; k++) {
-            w.wr[k] = (float) std::cos(-2 * M_PI * k / kSize);
-            w.wi[k] = (float) std::sin(-2 * M_PI * k / kSize);
-            w.qr[k] = (float) std::cos(-2 * M_PI * k / kHalf);
-            w.qi[k] = (float) std::sin(-2 * M_PI * k / kHalf);
+            w.wr[k] = (float) std::cos(-2 * kPi * k / kSize);
+            w.wi[k] = (float) std::sin(-2 * kPi * k / kSize);
+            w.qr[k] = (float) std::cos(-2 * kPi * k / kHalf);
+            w.qi[k] = (float) std::sin(-2 * kPi * k / kHalf);
         }
         return w;
     }();
@@ -205,8 +209,8 @@ inline std::vector<std::vector<float>> weights(const Source & w) {
         const double scale = is_real(b) ? 1.0 / kSize : 0.5 / kSize;
         float cr[kWidth], ci[kWidth];
         for (int tap = 0; tap < kWidth; tap++) {
-            cr[tap] = (float) (std::cos(2 * M_PI * tap * b / kSize) * scale);
-            ci[tap] = (float) (std::sin(2 * M_PI * tap * b / kSize) * scale);
+            cr[tap] = (float) (std::cos(2 * kPi * tap * b / kSize) * scale);
+            ci[tap] = (float) (std::sin(2 * kPi * tap * b / kSize) * scale);
         }
         std::vector<float> & m = bins[(size_t) b];
         m.assign((size_t) (c * in), 0.0f);

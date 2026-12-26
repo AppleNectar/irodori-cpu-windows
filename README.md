@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
-  <a href="https://github.com/nyosegawa/irodori-cpu/releases/latest"><img src="https://img.shields.io/github/v/release/nyosegawa/irodori-cpu?style=flat-square" alt="最新のリリース"></a>
-  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS-lightgrey?style=flat-square" alt="Linux の x64 と arm64、macOS の CPU">
+  <a href="https://github.com/AppleNectar/irodori-cpu-windows/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/AppleNectar/irodori-cpu-windows/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/AppleNectar/irodori-cpu-windows/releases/latest"><img src="https://img.shields.io/github/v/release/AppleNectar/irodori-cpu-windows?style=flat-square" alt="最新のリリース"></a>
+  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS%20%C2%B7%20Windows%20x64-lightgrey?style=flat-square" alt="Linux の x64 と arm64、macOS、Windows x64 の CPU">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF、DeNA が v5-Small を蒸留した PDD 版の2つを、GPU のないコンピュータで動かすプログラムです。録音した人の声で読み上げることも、声や話し方を言葉で指定することもできます。
+irodori-cpu-windows は、[nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) をベースに Windows ネイティブ動作（MSVC x64）に対応したフォークです。日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF、DeNA が v5-Small を蒸留した PDD 版の2つを、GPU のないコンピュータで動かします。録音した人の声で読み上げることも、声や話し方を言葉で指定することもできます。
 
 - **CPU だけで速く動きます。** AMD EPYC 9R45 の4コアで MF を使うと、1秒で23秒分の音声を作れます。`--codec-decoder fast-24k` を付けると42秒分になります。
 - **バイナリ1つで動きます。** Python も CUDA も要りません。モデルは初めて使うときに取得します。
@@ -45,6 +45,26 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 新しい版が出たら `irodori-cpu update` で更新します。リリースには署名が付いていて、`update` は署名を確かめてから入れ替えます。署名が合わなければ、何も変えずに止まります。install.sh も、ssh-keygen があれば同じ署名を確かめます。鍵の指紋は `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` と `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI` です。0.1.3 以前を使っている場合は、一度 `update` すると、その次の更新から署名が確かめられるようになります。
 
 ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで動きます。いちばん速いのは SME2 のある Apple M4 以降です。x86 で AVX-512 のない CPU でも、AVX2 があればそのためのカーネルで動きます。Zen 3 の2コアでは、v5-Small-MF が `int8` で1秒あたり約2秒分の音声を作りました。AVX2 もない CPU でも動きますが、10倍ほど遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
+
+### Windows ネイティブ (`irodori-cpu-windows`)
+
+Windows 10/11 (x64) で、MSVC（Visual Studio 2022 / Build Tools + Windows 10/11 SDK）を使ってネイティブバイナリ `irodori-cpu-windows.exe` をビルド・実行できます。`-StaticRuntime`（CMake では `-DIRODORI_STATIC_RUNTIME=ON`）を付けると、追加の VC++ ランタイム DLL なしで単体動作します。
+
+```powershell
+# PowerShell（CMake 不要）
+.\build.ps1 -StaticRuntime
+
+# テストも含めてビルドする場合
+.\build.ps1 -Tests -StaticRuntime
+
+# CMake を使う場合
+cmake -B build -DIRODORI_STATIC_RUNTIME=ON
+cmake --build build --config Release --parallel
+```
+
+- **クイックスタート（PowerShell）:** `.\build\irodori-cpu-windows.exe say irodori-tts-v5-mf --text "明日の東京は晴れです。" -o out.wav`（日本語の引数やパスも UTF-8 としてそのまま扱えます）
+- **モデルの保存先:** 既定では `%LOCALAPPDATA%\speech.cpp\models` です（`SPEECH_MODEL_DIR` で変更可能）。モデルの取得には Windows 標準の `curl.exe` を使います。
+- **HTTP サーバー / worker:** `serve`（Winsock2 ベース）と `worker`（JSON Lines）の両方が Windows ネイティブで動作します。
 
 ## クイックスタート
 

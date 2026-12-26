@@ -15,13 +15,19 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#include "audio-eval.h"
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -36,9 +42,25 @@ struct Scratch {
     fs::path dir;
 
     Scratch() {
+#if defined(_WIN32)
+        std::random_device rd;
+        std::mt19937_64 rng(rd());
+        for (int attempt = 0; attempt < 64; attempt++) {
+            char suffix[17];
+            std::snprintf(suffix, sizeof suffix, "%016llx", (unsigned long long) rng());
+            const fs::path cand = fs::temp_directory_path() / (std::string("opus-check-") + suffix);
+            std::error_code ec;
+            if (fs::create_directory(cand, ec) && !ec) {
+                dir = cand;
+                return;
+            }
+        }
+        check(false, "cannot make temporary directory");
+#else
         auto pattern = (fs::temp_directory_path() / "opus-check-XXXXXX").string();
         check(mkdtemp(pattern.data()) != nullptr, "cannot make temporary directory");
         dir = pattern;
+#endif
     }
     ~Scratch() {
         std::error_code ec;
@@ -147,9 +169,19 @@ std::string encode(const Samples & input, int bitrate, size_t chunk, bool stream
 // Returns ffmpeg's messages, and its exit status in failed.
 std::string run_ffmpeg(const Scratch & scratch, const fs::path & in, const fs::path & out, const char * decoder,
                        const char * messages, bool & failed) {
-    const auto errors = scratch.dir / "errors";
     const char * program = std::getenv("FFMPEG");
     if (!program) program = "ffmpeg";
+#if defined(_WIN32)
+    (void) scratch;
+    std::string log;
+    const int code = irodori::test::run_cmd(
+        {program, "-nostdin", "-v", messages, "-xerror", "-err_detect", "explode", "-y",
+         "-c:a", decoder, "-i", in.u8string(), "-f", "f32le", out.u8string()},
+        log);
+    failed = code != 0;
+    return log;
+#else
+    const auto errors = scratch.dir / "errors";
     const pid_t child = fork();
     check(child >= 0, "fork failed");
     if (!child) {
@@ -166,6 +198,7 @@ std::string run_ffmpeg(const Scratch & scratch, const fs::path & in, const fs::p
     failed = pid != child || !WIFEXITED(status) || WEXITSTATUS(status);
     std::ifstream log(errors);
     return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+#endif
 }
 
 Samples decode(const Scratch & scratch, const std::string & stream, size_t samples) {

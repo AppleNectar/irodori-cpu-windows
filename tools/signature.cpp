@@ -118,7 +118,8 @@ std::vector<SigningKey> parse_signing_keys(const std::string & text) {
     while (at < text.size()) {
         size_t end = text.find('\n', at);
         if (end == std::string::npos) end = text.size();
-        const std::string line = text.substr(at, end - at);
+        std::string line = text.substr(at, end - at);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         at = end + 1;
         if (line.empty() || line[0] == '#') continue;
         const size_t space = line.find(' ');

@@ -3,11 +3,27 @@
 #include <cstdint>
 #include <new>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace irodori {
-#ifdef MADV_HUGEPAGE
+#if defined(_WIN32)
+namespace {
+
+constexpr size_t kHuge = size_t(2) << 20;
+
+}  // namespace
+#elif defined(MADV_HUGEPAGE)
 namespace {
 
 constexpr size_t kHuge = size_t(2) << 20;
@@ -21,7 +37,13 @@ size_t whole_pages(size_t bytes) {
 #endif
 
 void * allocate_page_bytes(size_t bytes) {
-#ifdef MADV_HUGEPAGE
+#if defined(_WIN32)
+    if (bytes >= kHuge) {
+        void * m = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!m) throw std::bad_alloc();
+        return m;
+    }
+#elif defined(MADV_HUGEPAGE)
     if (bytes >= kHuge) {
         const size_t size = whole_pages(bytes), mapped = size + kHuge;
         void * m = mmap(nullptr, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -38,7 +60,12 @@ void * allocate_page_bytes(size_t bytes) {
 
 void PagesFree::operator()(void * p) const {
     if (!p) return;
-#ifdef MADV_HUGEPAGE
+#if defined(_WIN32)
+    if (bytes >= kHuge) {
+        VirtualFree(p, 0, MEM_RELEASE);
+        return;
+    }
+#elif defined(MADV_HUGEPAGE)
     if (bytes >= kHuge) {
         munmap(p, whole_pages(bytes));
         return;

@@ -1,0 +1,3 @@
+# Keep signed test data and shell scripts with exact LF bytes on Windows.
+tests/data/signature/** -text
+*.sh text eol=lf

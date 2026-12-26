@@ -3,19 +3,48 @@
 #include <cstring>
 #include <stdexcept>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace irodori {
 
 namespace {
 
 uintptr_t page_size() {
+#if defined(_WIN32)
+    static const uintptr_t page = [] {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        return (uintptr_t) si.dwPageSize;
+    }();
+#else
     static const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+#endif
     return page;
 }
+
+#if defined(_WIN32)
+std::wstring utf8_to_wide(const std::string & s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), nullptr, 0);
+    if (n <= 0) throw std::runtime_error("invalid UTF-8 path: " + s);
+    std::wstring w((size_t) n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), w.data(), n);
+    return w;
+}
+#endif
 
 enum : uint32_t {
     kU8 = 0, kI8, kU16, kI16, kU32, kI32, kF32, kBool, kString, kArray, kU64, kI64, kF64,
@@ -155,6 +184,32 @@ const Q8Block * Tensor::q8_0() const {
 }
 
 Gguf::Gguf(const std::string & path) : path_(path) {
+#if defined(_WIN32)
+    const std::wstring wpath = utf8_to_wide(path);
+    const HANDLE file = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path);
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER length{};
+    if (!GetFileInformationByHandle(file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        !GetFileSizeEx(file, &length) || length.QuadPart <= 0) {
+        CloseHandle(file);
+        throw std::runtime_error(path + " is not a file with something in it");
+    }
+    size_ = (size_t) length.QuadPart;
+    const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!mapping) throw std::runtime_error("cannot map " + path);
+    map_ = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mapping);
+    if (!map_) throw std::runtime_error("cannot map " + path);
+    try {
+        parse();
+    } catch (...) {
+        UnmapViewOfFile(map_);
+        map_ = nullptr;
+        throw;
+    }
+#else
     const int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) throw std::runtime_error("cannot open " + path);
     struct stat st;
@@ -176,6 +231,7 @@ Gguf::Gguf(const std::string & path) : path_(path) {
         map_ = nullptr;
         throw;
     }
+#endif
 }
 
 void Gguf::parse() {
@@ -237,7 +293,11 @@ void Gguf::parse() {
 }
 
 Gguf::~Gguf() {
+#if defined(_WIN32)
+    if (map_) UnmapViewOfFile(map_);
+#else
     if (map_) munmap(map_, size_);
+#endif
 }
 
 void Gguf::release(const Tensor & t) const {
@@ -248,26 +308,39 @@ void Gguf::release(const Tensor & t) const {
     const uintptr_t page = page_size();
     const uintptr_t begin = ((uintptr_t) t.data + page - 1) & ~(page - 1);
     const uintptr_t end = ((uintptr_t) t.data + t.bytes) & ~(page - 1);
+#if defined(_WIN32)
+    if (end > begin) VirtualUnlock((void *) begin, end - begin);
+#else
     if (end > begin && madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
         throw std::runtime_error("cannot release the pages of " + t.name);
     }
+#endif
 }
 
 void Gguf::prefetch(const void * data, size_t bytes) const {
     const uintptr_t page = page_size();
     const uintptr_t begin = (uintptr_t) data & ~(page - 1);
     const uintptr_t end = ((uintptr_t) data + bytes + page - 1) & ~(page - 1);
+#if defined(_WIN32)
+    WIN32_MEMORY_RANGE_ENTRY range{(void *) begin, end - begin};
+    PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
+#else
     if (madvise((void *) begin, end - begin, MADV_WILLNEED) != 0) throw std::runtime_error("cannot read ahead in " + path_);
+#endif
 }
 
 void Gguf::read_rows_only(const Tensor & t) const {
     // A fault otherwise reads around its page: on Muse's btrfs, whose readahead is 4 MiB, a request's text stage read
     // 115 MB for the embedding rows of one sentence, 816 bytes each, and took 2.17 s at the disk's 55 MB/s
     // (2026-12-14).
+#if defined(_WIN32)
+    (void) t;
+#else
     const uintptr_t page = page_size();
     const uintptr_t begin = (uintptr_t) t.data & ~(page - 1);
     const uintptr_t end = ((uintptr_t) t.data + t.bytes + page - 1) & ~(page - 1);
     if (madvise((void *) begin, end - begin, MADV_RANDOM) != 0) throw std::runtime_error("cannot advise the pages of " + t.name);
+#endif
 }
 
 const Tensor & Gguf::tensor(const std::string & name) const {

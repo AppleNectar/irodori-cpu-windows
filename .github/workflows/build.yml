@@ -135,6 +135,44 @@ jobs:
           path: dist/
           retention-days: 7
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DIRODORI_STATIC_RUNTIME=ON
+          cmake --build build --config Release --parallel
+      - name: Check
+        shell: pwsh
+        run: |
+          .\build\Release\irodori-cpu-windows.exe --version
+          .\build\Release\irodori-cpu-windows.exe --help | Out-Null
+          .\build\Release\kernels-check.exe
+          .\build\Release\signature-check.exe tests/data/signature
+          .\build\Release\update-check.exe tests/data/signature
+          .\build\Release\gguf-check.exe
+          .\build\Release\sentences-check.exe
+          .\build\Release\parallel-check.exe
+      - name: Pack
+        shell: pwsh
+        run: |
+          $version = (.\build\Release\irodori-cpu-windows.exe --version).Split(' ')[1]
+          $dir = "irodori-cpu-$version-windows-x64"
+          New-Item -ItemType Directory -Force -Path "dist/$dir" | Out-Null
+          Copy-Item .\build\Release\irodori-cpu-windows.exe, LICENSE, README.md, README.en.md "dist/$dir/"
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+          Remove-Item -Recurse -Force "dist/$dir"
+          Get-FileHash "dist/$dir.tar.gz" -Algorithm SHA256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64
+          path: dist/
+          retention-days: 7
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, macos]

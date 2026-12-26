@@ -245,7 +245,7 @@ int serve(int argc, char ** argv) {
         const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
             return f.first == "codec_decoder" && f.second == kFastDecoder;
         });
-        o.fast_path = fast_decoder_file(fast && command != "options").string();
+        o.fast_path = fast_decoder_file(fast && command != "options").u8string();
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         if (command == "options") {

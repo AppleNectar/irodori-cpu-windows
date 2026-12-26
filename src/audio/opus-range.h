@@ -2,6 +2,33 @@
 
 #include <cstdint>
 #include <string>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+namespace irodori::audio {
+
+inline int clz32(uint32_t x) {
+#if defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanReverse(&index, x);
+    return 31 - (int) index;
+#else
+    return __builtin_clz(x);
+#endif
+}
+
+inline int ctz32(uint32_t x) {
+#if defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanForward(&index, x);
+    return (int) index;
+#else
+    return __builtin_ctz(x);
+#endif
+}
+
+}  // namespace irodori::audio
 
 namespace irodori::audio::celt {
 

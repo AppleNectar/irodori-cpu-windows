@@ -10,12 +10,16 @@ find_package(Threads REQUIRED)
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 # What `update` trusts and where it looks, compiled in; a rehearsal of the release steps builds with others.
 set(IRODORI_RELEASE_KEYS ${CMAKE_SOURCE_DIR}/tools/release-keys.pub CACHE FILEPATH "Public keys releases are signed with")
-set(IRODORI_RELEASE_REPOSITORY nyosegawa/irodori-cpu CACHE STRING "GitHub repository releases come from")
+set(IRODORI_RELEASE_REPOSITORY AppleNectar/irodori-cpu-windows CACHE STRING "GitHub repository releases come from")
 file(READ ${IRODORI_RELEASE_KEYS} IRODORI_RELEASE_KEYS_TEXT)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${IRODORI_RELEASE_KEYS})
 configure_file(tools/release-keys.h.in ${CMAKE_BINARY_DIR}/generated/release-keys.h @ONLY)
 # A release runs on any Linux with the glibc it was built against or later, without the compiler's libraries.
-option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
+# On Windows with MSVC, it links the CRT statically (/MT) so the executable needs no VC++ redistributable DLLs.
+option(IRODORI_STATIC_RUNTIME "Link the C++ runtime statically" OFF)
+if(MSVC AND IRODORI_STATIC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 add_library(irodori STATIC
     src/gguf.cpp
@@ -93,7 +97,12 @@ add_library(irodori STATIC
 function(add_isa NAME FLAGS)
     add_library(${NAME} OBJECT ${ARGN})
     target_include_directories(${NAME} PRIVATE src)
-    target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    if(MSVC)
+        target_compile_options(${NAME} PRIVATE /W3 /utf-8 /EHsc ${FLAGS})
+        target_compile_definitions(${NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(linked ${CMAKE_BINARY_DIR}/${NAME}.o)
         add_custom_command(OUTPUT ${linked}
@@ -107,24 +116,33 @@ function(add_isa NAME FLAGS)
         target_sources(irodori PRIVATE $<TARGET_OBJECTS:${NAME}>)
     endif()
 endfunction()
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     # The sets of AVX-512 call into each other's files, so they are one object; a file's own instructions come from the
     # flags it adds.
     set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp
         src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-upsample.cpp src/kernels/avx512-skx.cpp src/kernels/avx512-vnni.cpp
         src/kernels/avx512-bf16.cpp)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
-        set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "-mamx-tile;-mamx-int8;-mamx-bf16")
+    if(MSVC)
+        # Keep baseline objects first in the archive so shared STL COMDATs resolve without AVX2/AVX-512 instructions.
+        add_isa(kernels-avx2 "/arch:AVX2"
+            src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
+        add_isa(kernels-avx-vnni "/arch:AVX2" src/kernels/avx-vnni.cpp)
+        add_isa(kernels-avx512 "/arch:AVX512" ${AVX512_SOURCES})
+    else()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
+            set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "-mamx-tile;-mamx-int8;-mamx-bf16")
+        endif()
+        add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
+        set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
+        set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
+        # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
+        add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
+            src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
+        add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
     endif()
-    add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
-    set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
-    set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
-    # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
-    add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
-        src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
-        src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
-    add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
@@ -161,12 +179,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     endif()
 endif()
 target_include_directories(irodori PUBLIC src)
-target_compile_options(irodori PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(irodori PRIVATE /W3 /utf-8 /EHsc)
+    target_compile_definitions(irodori PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(irodori PRIVATE -Wall -Wextra)
+endif()
 target_link_libraries(irodori PUBLIC Threads::Threads)
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     add_executable(peak bench/peak.cpp)
     target_link_libraries(peak PRIVATE Threads::Threads)
+    if(MSVC)
+        target_compile_options(peak PRIVATE /W3 /utf-8 /EHsc)
+    endif()
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     add_executable(peak-arm bench/peak-arm.cpp)
@@ -188,15 +214,26 @@ add_executable(stage-profile bench/stage-profile.cpp)
 target_link_libraries(stage-profile PRIVATE irodori)
 
 # What `update` checks a release with, and its tests.
-add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p256.cpp tools/sha256.cpp tools/sha512.cpp tools/process.cpp)
+add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p256.cpp tools/sha256.cpp tools/sha512.cpp tools/subprocess.cpp)
 target_include_directories(irodori-release PUBLIC tools)
-target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(irodori-release PRIVATE /W3 /utf-8 /EHsc)
+    target_compile_definitions(irodori-release PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+endif()
 
 add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/worker.cpp tools/models.cpp tools/voice.cpp tools/update.cpp
     tools/http.cpp tools/server.cpp tools/speech-output.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
-if(IRODORI_STATIC_RUNTIME)
+if(WIN32)
+    set_target_properties(irodori-cpu PROPERTIES OUTPUT_NAME "irodori-cpu-windows")
+    target_link_libraries(irodori-cpu PRIVATE ws2_32 shell32)
+endif()
+if(MSVC)
+    target_compile_options(irodori-cpu PRIVATE /W3 /utf-8 /EHsc)
+elseif(IRODORI_STATIC_RUNTIME)
     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
 endif()
 

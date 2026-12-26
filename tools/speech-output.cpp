@@ -4,7 +4,49 @@
 #include "json.h"
 #include "wav.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
 namespace irodori {
+
+namespace {
+
+FILE * make_temp_file() {
+#if defined(_WIN32)
+    wchar_t dir[MAX_PATH + 1]{};
+    const DWORD len = GetTempPathW(MAX_PATH + 1, dir);
+    if (len == 0 || len > MAX_PATH) return nullptr;
+    wchar_t file[MAX_PATH + 1]{};
+    if (!GetTempFileNameW(dir, L"iro", 0, file)) return nullptr;
+    HANDLE h = CreateFileW(file, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        DeleteFileW(file);
+        return nullptr;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDWR | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    FILE * f = _fdopen(fd, "w+b");
+    if (!f) _close(fd);
+    return f;
+#else
+    return std::tmpfile();
+#endif
+}
+
+}  // namespace
 
 SpeechOutput::SpeechOutput(http::Reply & reply, const std::string & format, int rate, bool sse, uint64_t seed, bool native_pcm)
     : reply_(reply), rate_(rate), sse_(sse), wav_(format == "wav"), native_pcm_(native_pcm), seed_(seed), encoder_(select(format)) {}
@@ -44,7 +86,7 @@ void SpeechOutput::write(const float * samples, size_t n) {
     if (samples_ * 2 > UINT32_MAX - 36) throw RequestError("out_of_range", "Speech too long for a WAVE file", "input");
     // An ordinary WAVE file needs an exact length before the first sample. Keep long paragraphs off the heap.
     if (!file_ && samples_ * 2 > 8 * 1024 * 1024) {
-        file_.reset(std::tmpfile());
+        file_.reset(make_temp_file());
         if (!file_) throw std::runtime_error("cannot create a temporary WAVE file");
         bytes.insert(0, buffered_);
         std::string().swap(buffered_);

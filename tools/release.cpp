@@ -3,12 +3,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
-#include <unistd.h>
 
-#include "process.h"
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "subprocess.h"
 #include "sha256.h"
 
 namespace fs = std::filesystem;
@@ -26,9 +38,25 @@ namespace {
 class Work {
 public:
     explicit Work(const fs::path & root) {
+#if defined(_WIN32)
+        std::random_device rd;
+        std::mt19937_64 rng(rd());
+        for (int attempt = 0; attempt < 64; attempt++) {
+            char suffix[17];
+            std::snprintf(suffix, sizeof suffix, "%016llx", (unsigned long long) rng());
+            const fs::path candidate = root / (std::string(".update-") + suffix);
+            std::error_code e;
+            if (fs::create_directory(candidate, e) && !e) {
+                path_ = candidate;
+                return;
+            }
+        }
+        refuse("cannot make a folder in " + root.u8string());
+#else
         std::string pattern = (root / ".update-XXXXXX").string();
         if (!mkdtemp(pattern.data())) refuse("cannot make a folder in " + root.string());
         path_ = pattern;
+#endif
     }
     ~Work() {
         std::error_code e;
@@ -58,7 +86,7 @@ std::string file_sha256(const fs::path & path) {
 }
 
 void fetch(const ReleaseSource & source, const std::string & url, const fs::path & to, const std::string & failure = "") {
-    const Finished f = run({"curl", "-fsSL", "--proto", source.protocols, "--proto-redir", source.protocols, "-o", to.string(), url}, false);
+    const Finished f = run({"curl", "-fsSL", "--proto", source.protocols, "--proto-redir", source.protocols, "-o", to.u8string(), url}, false);
     if (f.code != 0) refuse(failure.empty() ? "cannot download " + url : failure);
 }
 
@@ -106,6 +134,10 @@ const char * release_platform() {
     return "linux-arm64";
 #elif defined(__APPLE__) && defined(__aarch64__)
     return "macos-arm64";
+#elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+    return "windows-x64";
+#elif defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
+    return "windows-arm64";
 #else
     return "";
 #endif
@@ -143,35 +175,68 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
 
     const fs::path unpacked = work.path() / "unpacked";
     fs::create_directory(unpacked);
+#if defined(_WIN32)
+    if (run({"tar", "-xzf", archive.u8string(), "-C", unpacked.u8string()}, false).code != 0) {
+        refuse("cannot unpack " + name + ".tar.gz");
+    }
+#else
     if (run({"tar", "-xzf", archive.string(), "-C", unpacked.string(), "--no-same-owner"}, false).code != 0) {
         refuse("cannot unpack " + name + ".tar.gz");
     }
+#endif
+    const bool windows_pkg = source.platform.rfind("windows-", 0) == 0;
+    const std::string bin_name = windows_pkg ? "irodori-cpu-windows.exe" : "irodori-cpu";
+    const std::string version_prefix = windows_pkg ? "irodori-cpu-windows " : "irodori-cpu ";
     const fs::path folder = unpacked / name;
-    const fs::path binary = folder / "irodori-cpu";
-    if (!fs::is_regular_file(binary)) refuse(name + ".tar.gz has no " + name + "/irodori-cpu");
-    const Finished started = run({binary.string(), "--version"}, true, true);
-    if (started.code != 0 || trimmed(started.out) != "irodori-cpu " + version) {
-        refuse("the unpacked irodori-cpu says \"" + trimmed(started.out) + "\", not irodori-cpu " + version);
+    const fs::path binary = folder / bin_name;
+    if (!fs::is_regular_file(binary)) refuse(name + ".tar.gz has no " + name + "/" + bin_name);
+    const Finished started = run({binary.u8string(), "--version"}, true, true);
+    if (started.code != 0 || trimmed(started.out) != version_prefix + version) {
+        refuse("the unpacked " + bin_name + " says \"" + trimmed(started.out) + "\", not " + version_prefix + version);
     }
 
     // The link is made beside the old one and renamed over it, so that irodori-cpu is never missing from PATH.
     const fs::path target = root / version;
-    const fs::path link = bin / "irodori-cpu";
-    const fs::path next = bin / (".irodori-cpu." + std::to_string(getpid()));
+    const fs::path link = bin / bin_name;
+#if defined(_WIN32)
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const int pid = (int) getpid();
+#endif
+    const fs::path next = bin / ("." + bin_name + "." + std::to_string(pid));
     std::error_code e;
-    if (fs::read_symlink(link, e) == target / "irodori-cpu") refuse("irodori-cpu " + version + " is installed already");
+#if defined(_WIN32)
+    if (fs::exists(target, e)) refuse(bin_name + " " + version + " is installed already");
+    fs::rename(folder, target);
+    try {
+        fs::create_directories(bin);
+        fs::remove(next, e);
+        fs::copy_file(target / bin_name, next, fs::copy_options::overwrite_existing);
+        const fs::path old = bin / (bin_name + ".old");
+        fs::remove(old, e);
+        if (fs::exists(link, e)) fs::rename(link, old);
+        fs::rename(next, link);
+        fs::remove(old, e);
+    } catch (const fs::filesystem_error & failed) {
+        fs::remove(next, e);
+        fs::remove_all(target, e);
+        refuse(std::string("cannot install ") + link.u8string() + ": " + failed.what());
+    }
+#else
+    if (fs::read_symlink(link, e) == target / bin_name) refuse("irodori-cpu " + version + " is installed already");
     fs::remove_all(target);
     fs::rename(folder, target);
     try {
         fs::create_directories(bin);
         fs::remove(next, e);
-        fs::create_symlink(target / "irodori-cpu", next);
+        fs::create_symlink(target / bin_name, next);
         fs::rename(next, link);
     } catch (const fs::filesystem_error & failed) {
         fs::remove(next, e);
         fs::remove_all(target, e);
         refuse(std::string("cannot link ") + link.string() + ": " + failed.what());
     }
+#endif
 
     for (const fs::directory_entry & entry : fs::directory_iterator(root)) {
         const std::string other = entry.path().filename().string();

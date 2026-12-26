@@ -24,6 +24,11 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "error.h"
 #include "json.h"
 #include "models.h"
@@ -230,6 +235,9 @@ void read_chunk(const std::map<std::string, JsonScalar> & message, Collecting & 
 }  // namespace
 
 int worker(const CommandLine & o, Synthesizer & synth, const Options & options, const Gguf & model) {
+#if defined(_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     const Values defaults = flag_values(o, options, true);
     std::map<std::string, Voice> voices;
     voices["none"] = Voice{};

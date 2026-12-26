@@ -11,7 +11,11 @@
 #include <stdexcept>
 #include <string>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "gguf.h"
 
@@ -73,9 +77,14 @@ struct File {
 };
 
 std::string write(const std::string & bytes) {
-    const fs::path path = fs::temp_directory_path() / ("gguf-check-" + std::to_string(getpid()) + ".gguf");
+#if defined(_WIN32)
+    const int pid = _getpid();
+#else
+    const int pid = (int) getpid();
+#endif
+    const fs::path path = fs::temp_directory_path() / ("gguf-check-" + std::to_string(pid) + ".gguf");
     std::ofstream(path, std::ios::binary) << bytes;
-    return path.string();
+    return path.u8string();
 }
 
 void refused(const std::string & what, const File & f) {
@@ -142,7 +151,7 @@ int main() {
     {
         bool threw = false;
         try {
-            const Gguf g(fs::temp_directory_path().string());
+            const Gguf g(fs::temp_directory_path().u8string());
         } catch (const std::runtime_error &) {
             threw = true;
         }

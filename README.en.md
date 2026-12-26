@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
-  <a href="https://github.com/nyosegawa/irodori-cpu/releases/latest"><img src="https://img.shields.io/github/v/release/nyosegawa/irodori-cpu?style=flat-square" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS-lightgrey?style=flat-square" alt="CPU on Linux x64 and arm64, and macOS">
+  <a href="https://github.com/AppleNectar/irodori-cpu-windows/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/AppleNectar/irodori-cpu-windows/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/AppleNectar/irodori-cpu-windows/releases/latest"><img src="https://img.shields.io/github/v/release/AppleNectar/irodori-cpu-windows?style=flat-square" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS%20%C2%B7%20Windows%20x64-lightgrey?style=flat-square" alt="CPU on Linux x64 and arm64, macOS, and Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, and DeNA's two PDD distillations of v5-Small, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
+irodori-cpu-windows is a Windows-native (MSVC x64) fork of [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu). It runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, and DeNA's two PDD distillations of v5-Small, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
 
 - **Fast on the CPU alone.** On four AMD EPYC 9R45 cores, MF makes 23 seconds of speech per second with the original decoder and 42 with `--codec-decoder fast-24k`.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
@@ -45,6 +45,26 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 When a new release is out, `irodori-cpu update` installs it. Releases are signed, and `update` checks the signature before it replaces anything; when it does not hold, it stops and changes nothing. install.sh checks the same signature when the system has ssh-keygen. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`. From 0.1.3 or earlier, run `update` once; the updates after it check the signature.
 
 On ARM it runs on kernels written for each CPU's instructions, fastest on an Apple M4 or later, which has SME2. On an x86 CPU without AVX-512 it runs on kernels written for AVX2: on two cores of a Zen 3, v5-Small-MF made about 2 seconds of speech a second at `int8`. It runs without AVX2 too, about 10 times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
+
+### Windows native (`irodori-cpu-windows`)
+
+On Windows 10/11 (x64), build the native binary `irodori-cpu-windows.exe` with MSVC (Visual Studio 2022 / Build Tools + Windows 10/11 SDK). Passing `-StaticRuntime` (or `-DIRODORI_STATIC_RUNTIME=ON` in CMake) links the CRT statically so the executable runs standalone with no extra VC++ runtime DLLs.
+
+```powershell
+# PowerShell (no CMake required)
+.\build.ps1 -StaticRuntime
+
+# Include test binaries and peak benchmark
+.\build.ps1 -Tests -StaticRuntime
+
+# Or with CMake
+cmake -B build -DIRODORI_STATIC_RUNTIME=ON
+cmake --build build --config Release --parallel
+```
+
+- **Quick start (PowerShell):** `.\build\irodori-cpu-windows.exe say irodori-tts-v5-mf --text "明日の東京は晴れです。" -o out.wav` (UTF-8 command-line arguments and file paths are handled natively).
+- **Model cache:** `%LOCALAPPDATA%\speech.cpp\models` by default (override with `SPEECH_MODEL_DIR`), fetched via Windows' built-in `curl.exe`.
+- **HTTP server & worker:** Both `serve` (Winsock2) and `worker` (JSON Lines) run natively on Windows.
 
 ## Quick start
 

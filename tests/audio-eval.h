@@ -7,9 +7,20 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
-#include <vector>
+#endif
 
 #include "wav.h"
 
@@ -23,6 +34,101 @@ struct AudioScore {
     double pre_echo_db = INFINITY;
 };
 
+#if defined(_WIN32)
+inline std::wstring utf8_to_wide(const std::string & s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w((size_t) n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), w.data(), n);
+    return w;
+}
+
+inline std::string wide_to_utf8(const std::wstring & w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string s((size_t) n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+inline std::wstring quote_win_arg(const std::wstring & arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    for (auto it = arg.begin();; ++it) {
+        size_t bs = 0;
+        while (it != arg.end() && *it == L'\\') {
+            ++it;
+            ++bs;
+        }
+        if (it == arg.end()) {
+            out.append(bs * 2, L'\\');
+            break;
+        } else if (*it == L'"') {
+            out.append(bs * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(bs, L'\\');
+            out.push_back(*it);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+inline std::string find_tool(const char * name, const char *) {
+    const std::wstring wname = utf8_to_wide(name);
+    const DWORD needed = SearchPathW(nullptr, wname.c_str(), L".exe", 0, nullptr, nullptr);
+    if (needed == 0) return {};
+    std::wstring found(needed, L'\0');
+    const DWORD got = SearchPathW(nullptr, wname.c_str(), L".exe", needed, found.data(), nullptr);
+    if (got == 0 || got >= needed) return {};
+    found.resize(got);
+    return wide_to_utf8(found);
+}
+
+inline int run_cmd(const std::vector<std::string> & args, std::string & err_out) {
+    if (args.empty()) return -1;
+    std::wstring cmd;
+    for (size_t i = 0; i < args.size(); i++) {
+        if (i) cmd.push_back(L' ');
+        cmd += quote_win_arg(utf8_to_wide(args[i]));
+    }
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE pipe_r = nullptr, pipe_w = nullptr;
+    if (!CreatePipe(&pipe_r, &pipe_w, &sa, 0)) return -1;
+    SetHandleInformation(pipe_r, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul_in != INVALID_HANDLE_VALUE ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = pipe_w;
+    si.hStdError = pipe_w;
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    CloseHandle(pipe_w);
+    if (!ok) {
+        CloseHandle(pipe_r);
+        return -1;
+    }
+    err_out.clear();
+    char buf[512];
+    DWORD n = 0;
+    while (ReadFile(pipe_r, buf, sizeof(buf), &n, nullptr) && n > 0) err_out.append(buf, (size_t) n);
+    CloseHandle(pipe_r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int) code;
+}
+#else
 inline std::string find_tool(const char * name, const char * homebrew_path) {
     if (std::filesystem::exists(homebrew_path)) return homebrew_path;
     const char * path_env = std::getenv("PATH");
@@ -68,6 +174,7 @@ inline int run_cmd(const std::vector<std::string> & args, std::string & err_out)
     waitpid(pid, &status, 0);
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
+#endif
 
 inline bool ffmpeg_has_decoder(const std::string & ffmpeg, const char * codec) {
     std::string out;
