@@ -40,7 +40,7 @@ function Find-VcVars64 {
             }
         }
     }
-    foreach ($year in @("2022", "2026", "2019")) {
+    foreach ($year in @("18", "2026", "2022", "2019")) {
         foreach ($edition in @("Community", "Professional", "Enterprise", "BuildTools")) {
             $candidates += "C:\Program Files\Microsoft Visual Studio\$year\$edition\VC\Auxiliary\Build\vcvars64.bat"
             if ($pf86) { $candidates += "$pf86\Microsoft Visual Studio\$year\$edition\VC\Auxiliary\Build\vcvars64.bat" }
@@ -69,22 +69,42 @@ function Import-VcVars64 {
 }
 
 function Find-ClangCl {
+    param([string]$VcVarsPath)
+    $candidates = @()
+    if ($VcVarsPath) {
+        $vsRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $VcVarsPath)))
+        $candidates += (Join-Path $vsRoot "VC\Tools\Llvm\x64\bin\clang-cl.exe")
+    }
     $cmd = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    foreach ($p in @(
+    if ($cmd) { $candidates += $cmd.Source }
+    $candidates += @(
         "C:\Program Files\LLVM\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+        "C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\Llvm\x64\bin\clang-cl.exe",
         "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-cl.exe",
         "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang-cl.exe",
         "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\clang-cl.exe"
-    )) {
-        if (Test-Path $p) { return $p }
+    )
+    $best = $null
+    $bestVer = [version]"0.0.0"
+    foreach ($p in ($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path $p)) { continue }
+        $verLine = (& $p --version 2>$null | Select-Object -First 1)
+        if ($verLine -match '(\d+\.\d+\.\d+)') {
+            $v = [version]$Matches[1]
+            if ($v -gt $bestVer) { $bestVer = $v; $best = $p }
+        } elseif (-not $best) {
+            $best = $p
+        }
     }
-    return $null
+    return $best
 }
 
-Import-VcVars64 (Find-VcVars64)
+$VcVarsPath = Find-VcVars64
+Import-VcVars64 $VcVarsPath
 
-$ClangClPath = Find-ClangCl
+$ClangClPath = Find-ClangCl $VcVarsPath
 $UseClang = $false
 if ($Compiler -eq "clang-cl") {
     if (-not $ClangClPath) { throw "clang-cl.exe not found. Install LLVM (winget install LLVM.LLVM) or pass -Compiler cl." }

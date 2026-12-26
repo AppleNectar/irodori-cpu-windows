@@ -36,9 +36,39 @@ jobs:
             $idx = $line.IndexOf('=')
             if ($idx -gt 0) { [System.Environment]::SetEnvironmentVariable($line.Substring(0, $idx), $line.Substring($idx + 1), "Process") }
           }
-          if (Test-Path "C:\Program Files\LLVM\bin") { $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH" }
-          clang-cl --version
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DIRODORI_STATIC_RUNTIME=ON
+          $candidates = @(
+            (Join-Path $vs "VC\Tools\Llvm\x64\bin\clang-cl.exe"),
+            "C:\Program Files\LLVM\bin\clang-cl.exe"
+          ) | Where-Object { Test-Path $_ }
+          $best = $null
+          $bestVer = [version]"0.0.0"
+          foreach ($c in $candidates) {
+            $verLine = (& $c --version | Select-Object -First 1)
+            Write-Host "Found clang-cl candidate: $c -> $verLine"
+            if ($verLine -match '(\d+\.\d+\.\d+)') {
+              $v = [version]$Matches[1]
+              if ($v -gt $bestVer) { $bestVer = $v; $best = $c }
+            }
+          }
+          if (-not $best) { throw "clang-cl.exe not found." }
+          Set-Content -Path probe.cpp -Value "#include <cstdint>`nint main() { return 0; }"
+          $prevNativeErr = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $best /nologo /c /TP /Zs probe.cpp
+          $probeExit = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $prevNativeErr
+          Remove-Item -Force probe.cpp
+          if ($probeExit -ne 0) {
+            Write-Host "Preinstalled clang-cl ($bestVer) is incompatible with MSVC STL; upgrading LLVM..."
+            choco upgrade llvm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco upgrade llvm failed with exit code $LASTEXITCODE" }
+            $best = "C:\Program Files\LLVM\bin\clang-cl.exe"
+          }
+          $env:PATH = "$(Split-Path -Parent $best);$env:PATH"
+          Write-Host "Selected compiler: $best"
+          & $best --version
+          $cmakeClang = $best.Replace('\', '/')
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cmakeClang" -DIRODORI_STATIC_RUNTIME=ON
           cmake --build build --parallel
       - name: Check
         shell: pwsh
