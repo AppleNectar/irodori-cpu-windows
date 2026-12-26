@@ -71,7 +71,9 @@ jobs:
       # A tag that names another version than CMakeLists.txt's would publish a binary whose --version says otherwise.
       - name: Check the tag against the version
         run: |
-          version=$(sed -n 's/^project(irodori-cpu VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          base=$(sed -n 's/^project(irodori-cpu VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          suffix=$(sed -n 's/^set(IRODORI_VERSION_SUFFIX "\([^"]*\)")/\1/p' CMakeLists.txt)
+          version="${base}${suffix}"
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::The tag $GITHUB_REF_NAME does not match CMakeLists.txt's version $version."
             exit 1
@@ -95,5 +97,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          base=$(sed -n 's/^project(irodori-cpu VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS --draft --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "irodori-cpu-windows for Windows x64 (standalone MSVC static CRT binary): Irodori-TTS v5-Small, v5-Small-MF, and PDD models on the CPU."
+            --notes "Windows x64 native build of [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) v${base} (standalone MSVC static CRT binary; depends only on KERNEL32.dll, WS2_32.dll, and SHELL32.dll)."

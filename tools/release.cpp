@@ -114,8 +114,10 @@ std::string trimmed(std::string s) {
 }  // namespace
 
 bool is_version(const std::string & s) {
+    const size_t dash = s.find('-');
+    const std::string core = s.substr(0, dash);
     int parts = 0, digits = 0;
-    for (char c : s) {
+    for (char c : core) {
         if (c >= '0' && c <= '9') {
             if (++digits > 9) return false;
         } else if (c == '.' && digits > 0) {
@@ -125,7 +127,22 @@ bool is_version(const std::string & s) {
             return false;
         }
     }
-    return parts == 2 && digits > 0;
+    if (parts != 2 || digits == 0) return false;
+    if (dash == std::string::npos) return true;
+    // Optional fork suffix such as -win.1: ASCII letters/digits, then '.' and digits.
+    const std::string suffix = s.substr(dash + 1);
+    const size_t dot = suffix.find('.');
+    if (dot == std::string::npos || dot == 0 || dot > 16 || dot + 1 >= suffix.size()) return false;
+    for (size_t i = 0; i < dot; i++) {
+        const char c = suffix[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    }
+    int rev_digits = 0;
+    for (size_t i = dot + 1; i < suffix.size(); i++) {
+        const char c = suffix[i];
+        if (c < '0' || c > '9' || ++rev_digits > 9) return false;
+    }
+    return rev_digits > 0;
 }
 
 const char * release_platform() {

@@ -73,6 +73,11 @@ if ($cmakeText -notmatch 'project\(irodori-cpu\s+VERSION\s+([0-9.]+)') {
     throw "Could not parse project version from CMakeLists.txt"
 }
 $Version = $Matches[1]
+$VersionSuffix = ""
+if ($cmakeText -match 'set\(IRODORI_VERSION_SUFFIX\s+"([^"]*)"\)') {
+    $VersionSuffix = $Matches[1]
+}
+$FullVersion = "$Version$VersionSuffix"
 $Repo = "AppleNectar/irodori-cpu-windows"
 if ($cmakeText -match 'set\(IRODORI_RELEASE_REPOSITORY\s+([^\s]+)\s+CACHE') {
     $Repo = $Matches[1]
@@ -90,7 +95,7 @@ foreach ($d in @($OutDir, $GenDir, $ObjBase, $ObjAvx2, $ObjAvx512, $ObjRel, $Obj
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-$verContent = (Get-Content -Raw -Encoding UTF8 (Join-Path $Root "tools\version.h.in")).Replace('@PROJECT_VERSION@', $Version)
+$verContent = (Get-Content -Raw -Encoding UTF8 (Join-Path $Root "tools\version.h.in")).Replace('@IRODORI_FULL_VERSION@', $FullVersion)
 $keysContent = (Get-Content -Raw -Encoding UTF8 (Join-Path $Root "tools\release-keys.h.in")).Replace('@IRODORI_RELEASE_REPOSITORY@', $Repo).Replace('@IRODORI_RELEASE_KEYS_TEXT@', $KeysText)
 [System.IO.File]::WriteAllText((Join-Path $GenDir "version.h"), $verContent, (New-Object System.Text.UTF8Encoding($false)))
 [System.IO.File]::WriteAllText((Join-Path $GenDir "release-keys.h"), $keysContent, (New-Object System.Text.UTF8Encoding($false)))

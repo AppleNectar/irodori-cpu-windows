@@ -39,14 +39,22 @@ std::string trimmed(std::string s) {
 }
 
 std::vector<int> numbers(const std::string & version) {
+    const size_t dash = version.find('-');
+    const std::string core = version.substr(0, dash);
     std::vector<int> out;
     size_t at = 0;
-    while (at < version.size()) {
-        const size_t dot = version.find('.', at);
-        out.push_back(std::stoi(version.substr(at, dot - at)));
+    while (at < core.size()) {
+        const size_t dot = core.find('.', at);
+        out.push_back(std::stoi(core.substr(at, dot - at)));
         if (dot == std::string::npos) break;
         at = dot + 1;
     }
+    int rev = 0;
+    if (dash != std::string::npos) {
+        const size_t dot = version.find('.', dash + 1);
+        if (dot != std::string::npos && dot + 1 < version.size()) rev = std::stoi(version.substr(dot + 1));
+    }
+    out.push_back(rev);
     return out;
 }
 
