@@ -140,8 +140,12 @@ $commonFlags = @("/nologo", "/std:c++17", "/EHsc", "/W3", "/utf-8", $crt) + $opt
 
 function Quote-Arg {
     param([string]$s)
-    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
-    return $s
+    if ($s.Length -eq 0) { return '""' }
+    if ($s -notmatch '[\s"]') { return $s }
+    # Follow Windows CommandLineToArgvW rules: double backslashes before '"' and before closing '"'.
+    $escaped = [regex]::Replace($s, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
 }
 
 function Invoke-Compile {
@@ -162,8 +166,8 @@ function Invoke-Compile {
             for ($i = $running.Count - 1; $i -ge 0; $i--) {
                 $item = $running[$i]
                 if ($item.Proc.HasExited) {
-                    $out = $item.Proc.StandardOutput.ReadToEnd()
-                    $err = $item.Proc.StandardError.ReadToEnd()
+                    $out = $item.OutTask.GetAwaiter().GetResult()
+                    $err = $item.ErrTask.GetAwaiter().GetResult()
                     if ($out) { Write-Host $out.TrimEnd() }
                     if ($err) { Write-Host $err.TrimEnd() }
                     if ($item.Proc.ExitCode -ne 0) { $failed = $true }
@@ -184,12 +188,17 @@ function Invoke-Compile {
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $proc = [System.Diagnostics.Process]::Start($psi)
-        [void]$running.Add([PSCustomObject]@{ Proc = $proc; Src = $src })
+        [void]$running.Add([PSCustomObject]@{
+            Proc    = $proc
+            OutTask = $proc.StandardOutput.ReadToEndAsync()
+            ErrTask = $proc.StandardError.ReadToEndAsync()
+            Src     = $src
+        })
     }
     foreach ($item in $running) {
         $item.Proc.WaitForExit()
-        $out = $item.Proc.StandardOutput.ReadToEnd()
-        $err = $item.Proc.StandardError.ReadToEnd()
+        $out = $item.OutTask.GetAwaiter().GetResult()
+        $err = $item.ErrTask.GetAwaiter().GetResult()
         if ($out) { Write-Host $out.TrimEnd() }
         if ($err) { Write-Host $err.TrimEnd() }
         if ($item.Proc.ExitCode -ne 0) { $failed = $true }
