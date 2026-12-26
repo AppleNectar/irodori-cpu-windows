@@ -13,6 +13,7 @@
 #endif
 #include <fcntl.h>
 #include <io.h>
+#include <random>
 #include <windows.h>
 #endif
 
@@ -25,14 +26,20 @@ FILE * make_temp_file() {
     wchar_t dir[MAX_PATH + 1]{};
     const DWORD len = GetTempPathW(MAX_PATH + 1, dir);
     if (len == 0 || len > MAX_PATH) return nullptr;
-    wchar_t file[MAX_PATH + 1]{};
-    if (!GetTempFileNameW(dir, L"iro", 0, file)) return nullptr;
-    HANDLE h = CreateFileW(file, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        DeleteFileW(file);
-        return nullptr;
+    std::random_device rd;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        const uint64_t r0 = ((uint64_t) rd() << 32) | rd();
+        const uint64_t r1 = ((uint64_t) rd() << 32) | rd();
+        wchar_t name[64];
+        std::swprintf(name, 64, L"irodori-%016llx%016llx.tmp", (unsigned long long) r0, (unsigned long long) r1);
+        const std::wstring path = std::wstring(dir) + name;
+        h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) return nullptr;
     }
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
     const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDWR | _O_BINARY);
     if (fd < 0) {
         CloseHandle(h);

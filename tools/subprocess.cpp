@@ -61,14 +61,33 @@ std::wstring quote_arg(const std::wstring & arg) {
 }
 
 std::wstring resolve_program(const std::wstring & prog) {
+    if (prog.empty() || prog.find(L'\0') != std::wstring::npos) return {};
     if (prog.find_first_of(L"/\\:") != std::wstring::npos) return prog;
-    DWORD needed = SearchPathW(nullptr, prog.c_str(), L".exe", 0, nullptr, nullptr);
-    if (needed == 0) return {};
-    std::wstring found(needed, L'\0');
-    DWORD got = SearchPathW(nullptr, prog.c_str(), L".exe", needed, found.data(), nullptr);
-    if (got == 0 || got >= needed) return {};
-    found.resize(got);
-    return found;
+    // Search only explicit absolute directories in PATH (never CWD, which SearchPathW(nullptr, ...) searches first).
+    const DWORD path_len = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (path_len == 0) return {};
+    std::wstring path_env(path_len, L'\0');
+    const DWORD got_path = GetEnvironmentVariableW(L"PATH", path_env.data(), path_len);
+    if (got_path == 0 || got_path >= path_len) return {};
+    path_env.resize(got_path);
+    for (size_t at = 0; at <= path_env.size();) {
+        const size_t sep = std::min(path_env.find(L';', at), path_env.size());
+        std::wstring dir = path_env.substr(at, sep - at);
+        at = sep + 1;
+        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') dir = dir.substr(1, dir.size() - 2);
+        const bool absolute = (dir.size() >= 3 && dir[1] == L':' && (dir[2] == L'\\' || dir[2] == L'/')) ||
+                              (dir.size() >= 2 && dir[0] == L'\\' && dir[1] == L'\\');
+        if (!absolute) continue;
+        const DWORD needed = SearchPathW(dir.c_str(), prog.c_str(), L".exe", 0, nullptr, nullptr);
+        if (needed == 0) continue;
+        std::wstring found(needed, L'\0');
+        const DWORD got = SearchPathW(dir.c_str(), prog.c_str(), L".exe", needed, found.data(), nullptr);
+        if (got > 0 && got < needed) {
+            found.resize(got);
+            return found;
+        }
+    }
+    return {};
 }
 
 }  // namespace
@@ -76,6 +95,9 @@ std::wstring resolve_program(const std::wstring & prog) {
 Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
     Finished f;
     if (args.empty()) return f;
+    for (const std::string & a : args) {
+        if (a.find('\0') != std::string::npos) return f;
+    }
 
     const std::wstring app = resolve_program(utf8_to_wide(args[0]));
     if (app.empty()) return f;
@@ -109,16 +131,48 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
         DuplicateHandle(GetCurrentProcess(), std_err, GetCurrentProcess(), &inherited_err, 0, TRUE, DUPLICATE_SAME_ACCESS);
     }
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = nul_in != INVALID_HANDLE_VALUE ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = capture ? pipe_write : (inherited_err != INVALID_HANDLE_VALUE ? inherited_err : std_err);
-    si.hStdError = quiet ? nul_err : (inherited_err != INVALID_HANDLE_VALUE ? inherited_err : std_err);
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul_in != INVALID_HANDLE_VALUE ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
+    si.StartupInfo.hStdOutput = capture ? pipe_write : (inherited_err != INVALID_HANDLE_VALUE ? inherited_err : std_err);
+    si.StartupInfo.hStdError = quiet ? nul_err : (inherited_err != INVALID_HANDLE_VALUE ? inherited_err : std_err);
+
+    // Explicitly limit inherited handles to only the stdio handles for this child process.
+    HANDLE inherit_list[3];
+    DWORD inherit_count = 0;
+    auto add_inherit = [&](HANDLE h) {
+        if (!h || h == INVALID_HANDLE_VALUE) return;
+        for (DWORD i = 0; i < inherit_count; i++) {
+            if (inherit_list[i] == h) return;
+        }
+        inherit_list[inherit_count++] = h;
+    };
+    add_inherit(si.StartupInfo.hStdInput);
+    add_inherit(si.StartupInfo.hStdOutput);
+    add_inherit(si.StartupInfo.hStdError);
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<char> attr_buf(attr_size);
+    bool has_attr_list = false;
+    DWORD flags = 0;
+    if (inherit_count > 0 && attr_size > 0) {
+        auto * attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+        if (InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) &&
+            UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list,
+                                      inherit_count * sizeof(HANDLE), nullptr, nullptr)) {
+            si.lpAttributeList = attr_list;
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+            has_attr_list = true;
+        }
+    }
 
     PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(app.c_str(), cmdline.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    const BOOL ok = CreateProcessW(app.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr,
+                                   &si.StartupInfo, &pi);
 
+    if (has_attr_list) DeleteProcThreadAttributeList(si.lpAttributeList);
     if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
     if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
     if (inherited_err != INVALID_HANDLE_VALUE) CloseHandle(inherited_err);

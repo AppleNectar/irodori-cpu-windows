@@ -408,7 +408,13 @@ void listen(const Config & config, const Handler & handle) {
         server = (Socket) socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
         if (server == kInvalidSocket) continue;
         const int one = 1;
+#if defined(_WIN32)
+        // On Windows, SO_REUSEADDR allows another local process to hijack an active port; use SO_EXCLUSIVEADDRUSE.
+        setsockopt((NativeSocket) server, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&one), sizeof one);
+        SetHandleInformation((HANDLE) server, HANDLE_FLAG_INHERIT, 0);
+#else
         setsockopt((NativeSocket) server, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
         if (!bind((NativeSocket) server, addr->ai_addr, (int) addr->ai_addrlen) && !::listen((NativeSocket) server, kConnections)) break;
         close_socket(server);
         server = kInvalidSocket;
@@ -445,6 +451,9 @@ void listen(const Config & config, const Handler & handle) {
 #endif
             continue;
         }
+#if defined(_WIN32)
+        SetHandleInformation((HANDLE) fd, HANDLE_FLAG_INHERIT, 0);
+#endif
         if (active < kConnections) {
             active++;
             try {

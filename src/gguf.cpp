@@ -190,8 +190,8 @@ Gguf::Gguf(const std::string & path) : path_(path) {
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path);
     BY_HANDLE_FILE_INFORMATION info{};
     LARGE_INTEGER length{};
-    if (!GetFileInformationByHandle(file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        !GetFileSizeEx(file, &length) || length.QuadPart <= 0) {
+    if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !GetFileSizeEx(file, &length) || length.QuadPart <= 0) {
         CloseHandle(file);
         throw std::runtime_error(path + " is not a file with something in it");
     }

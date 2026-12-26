@@ -40,10 +40,11 @@ public:
     explicit Work(const fs::path & root) {
 #if defined(_WIN32)
         std::random_device rd;
-        std::mt19937_64 rng(rd());
         for (int attempt = 0; attempt < 64; attempt++) {
-            char suffix[17];
-            std::snprintf(suffix, sizeof suffix, "%016llx", (unsigned long long) rng());
+            const uint64_t r0 = ((uint64_t) rd() << 32) | rd();
+            const uint64_t r1 = ((uint64_t) rd() << 32) | rd();
+            char suffix[33];
+            std::snprintf(suffix, sizeof suffix, "%016llx%016llx", (unsigned long long) r0, (unsigned long long) r1);
             const fs::path candidate = root / (std::string(".update-") + suffix);
             std::error_code e;
             if (fs::create_directory(candidate, e) && !e) {
@@ -189,7 +190,7 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
     const std::string version_prefix = windows_pkg ? "irodori-cpu-windows " : "irodori-cpu ";
     const fs::path folder = unpacked / name;
     const fs::path binary = folder / bin_name;
-    if (!fs::is_regular_file(binary)) refuse(name + ".tar.gz has no " + name + "/" + bin_name);
+    if (!fs::is_regular_file(binary) || fs::is_symlink(binary)) refuse(name + ".tar.gz has no " + name + "/" + bin_name);
     const Finished started = run({binary.u8string(), "--version"}, true, true);
     if (started.code != 0 || trimmed(started.out) != version_prefix + version) {
         refuse("the unpacked " + bin_name + " says \"" + trimmed(started.out) + "\", not " + version_prefix + version);
@@ -208,16 +209,21 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
 #if defined(_WIN32)
     if (fs::exists(target, e)) refuse(bin_name + " " + version + " is installed already");
     fs::rename(folder, target);
+    const fs::path old = bin / (bin_name + ".old");
+    bool moved_old = false;
     try {
         fs::create_directories(bin);
         fs::remove(next, e);
         fs::copy_file(target / bin_name, next, fs::copy_options::overwrite_existing);
-        const fs::path old = bin / (bin_name + ".old");
         fs::remove(old, e);
-        if (fs::exists(link, e)) fs::rename(link, old);
+        if (fs::exists(link, e)) {
+            fs::rename(link, old);
+            moved_old = true;
+        }
         fs::rename(next, link);
         fs::remove(old, e);
     } catch (const fs::filesystem_error & failed) {
+        if (moved_old && !fs::exists(link, e)) fs::rename(old, link, e);
         fs::remove(next, e);
         fs::remove_all(target, e);
         refuse(std::string("cannot install ") + link.u8string() + ": " + failed.what());
